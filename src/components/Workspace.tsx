@@ -231,6 +231,8 @@ function ActionButton({ onClick, label, icon, primary }: { onClick: () => void; 
   return (
     <button
       onClick={onClick}
+      aria-label={label}
+      title={label}
       className={`inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-sm font-medium transition ${
         primary ? "bg-brand-600 text-white hover:bg-brand-700" : "border border-slate-200 bg-white text-slate-700 hover:border-brand-200 hover:text-brand-700"
       }`}
