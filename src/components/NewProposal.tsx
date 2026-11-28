@@ -1,0 +1,289 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Markdown } from "./Markdown";
+import { readPartialStrings } from "@/lib/partial";
+import { DEMO_INTAKE } from "@/lib/sample";
+import { type GenerateEvent, type IntakeInput, LIMITS, SECTION_KEYS, SECTION_LABELS, type SectionKey } from "@/lib/types";
+
+const EMPTY: IntakeInput = { clientName: "", companyName: "", industry: "", budget: "", timeline: "", notes: "" };
+
+const STEPS = ["Analyzing requirements", "Building scope", "Estimating timeline", "Writing proposal", "Scoring"];
+
+export function NewProposal() {
+  const router = useRouter();
+  const [form, setForm] = useState<IntakeInput>(EMPTY);
+  const [error, setError] = useState<string | null>(null);
+  const [phase, setPhase] = useState<"form" | "generating">("form");
+  const [raw, setRaw] = useState("");
+  const [scoring, setScoring] = useState(false);
+  const [startedAt, setStartedAt] = useState(0);
+
+  const set = (k: keyof IntakeInput) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+    setForm((f) => ({ ...f, [k]: e.target.value }));
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (!form.clientName.trim() && !form.companyName.trim()) return setError("Add a client name or a company name.");
+    if (form.notes.trim().length < LIMITS.notesMin)
+      return setError("Add a few more details to the discovery notes so Maddux has something to work with.");
+
+    setPhase("generating");
+    setRaw("");
+    setScoring(false);
+    setStartedAt(Date.now());
+    window.scrollTo({ top: 0 });
+
+    let savedId: string | null = null;
+    try {
+      const res = await fetch("/api/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(form),
+      });
+      if (!res.ok || !res.body) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Something went wrong. Please try again.");
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let nl: number;
+        while ((nl = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, nl).trim();
+          buffer = buffer.slice(nl + 1);
+          if (!line) continue;
+          const ev = JSON.parse(line) as GenerateEvent;
+          switch (ev.type) {
+            case "delta":
+              setRaw((r) => r + ev.text);
+              break;
+            case "retry":
+              setRaw("");
+              break;
+            case "saved":
+              savedId = ev.id;
+              break;
+            case "scoring":
+              setScoring(true);
+              break;
+            case "done":
+              router.push(`/p/${ev.id}`);
+              return;
+            case "fallback":
+              router.push("/sample?fallback=1");
+              return;
+            case "error":
+              if (savedId) {
+                router.push(`/p/${savedId}`);
+                return;
+              }
+              throw new Error(ev.message);
+          }
+        }
+      }
+      if (savedId) router.push(`/p/${savedId}`);
+      else throw new Error("The connection dropped before the proposal finished. Please try again.");
+    } catch (err) {
+      setPhase("form");
+      setError(err instanceof Error ? err.message : "Something went wrong. Please try again.");
+    }
+  }
+
+  if (phase === "generating") return <Generating raw={raw} scoring={scoring} startedAt={startedAt} company={form.companyName || form.clientName} />;
+
+  const notesLeft = LIMITS.notesMax - form.notes.length;
+
+  return (
+    <form onSubmit={submit} className="mx-auto w-full max-w-2xl px-4 pb-16 pt-6 sm:px-6">
+      <div className="flex items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">New proposal</h1>
+          <p className="mt-1 text-slate-600">Tell Maddux about the client. Rough notes are fine.</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setForm(DEMO_INTAKE);
+            setError(null);
+          }}
+          className="shrink-0 text-sm font-medium text-brand-600 underline-offset-4 hover:underline"
+        >
+          Fill demo data
+        </button>
+      </div>
+
+      <div className="mt-6 space-y-5 rounded-2xl border border-slate-100 bg-white p-5 shadow-sm sm:p-6">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Client name" placeholder="Lena Ortiz" value={form.clientName} onChange={set("clientName")} />
+          <Field label="Company" placeholder="Orange Moon Spa" value={form.companyName} onChange={set("companyName")} />
+          <Field label="Industry" placeholder="Day spa" value={form.industry} onChange={set("industry")} />
+          <Field label="Budget" placeholder="$5,000" value={form.budget} onChange={set("budget")} />
+          <div className="sm:col-span-2">
+            <Field label="Timeline" placeholder="30 days" value={form.timeline} onChange={set("timeline")} />
+          </div>
+        </div>
+
+        <div>
+          <label htmlFor="notes" className="block text-sm font-medium text-slate-700">
+            Discovery notes
+          </label>
+          <textarea
+            id="notes"
+            value={form.notes}
+            onChange={set("notes")}
+            maxLength={LIMITS.notesMax}
+            rows={12}
+            placeholder="Paste your call notes: their problems, goals, what they use today, who decides, must-haves and nice-to-haves…"
+            className="mt-1.5 w-full resize-y rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-[15px] leading-relaxed outline-none transition focus:border-brand-500 focus:ring-4 focus:ring-brand-100"
+          />
+          <div className={`mt-1 text-right text-xs ${notesLeft < 500 ? "text-amber-600" : "text-slate-400"}`}>
+            {form.notes.length.toLocaleString()} / {LIMITS.notesMax.toLocaleString()}
+          </div>
+        </div>
+
+        {error && (
+          <div role="alert" className="rounded-xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700">
+            {error}
+          </div>
+        )}
+
+        <button
+          type="submit"
+          className="w-full rounded-full bg-brand-600 px-6 py-3.5 text-base font-semibold text-white shadow-lg shadow-brand-600/20 transition hover:bg-brand-700"
+        >
+          Generate proposal
+        </button>
+        <p className="text-center text-xs text-slate-500">Takes about 30 seconds. Your proposal is saved with its own link.</p>
+      </div>
+    </form>
+  );
+}
+
+function Field({
+  label,
+  ...props
+}: { label: string } & React.InputHTMLAttributes<HTMLInputElement>) {
+  const id = label.toLowerCase().replace(/\s+/g, "-");
+  return (
+    <div>
+      <label htmlFor={id} className="block text-sm font-medium text-slate-700">
+        {label}
+      </label>
+      <input
+        id={id}
+        maxLength={LIMITS.fieldMax}
+        className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-[15px] outline-none transition focus:border-brand-500 focus:ring-4 focus:ring-brand-100"
+        {...props}
+      />
+    </div>
+  );
+}
+
+function Generating({ raw, scoring, startedAt, company }: { raw: string; scoring: boolean; startedAt: number; company: string }) {
+  const parts = useMemo(() => readPartialStrings(raw, [...SECTION_KEYS, "title"] as const), [raw]);
+  const started = (k: SectionKey) => Boolean(parts[k]?.value);
+
+  let step = 0;
+  if (scoring) step = 4;
+  else if (started("pricing")) step = 3;
+  else if (started("timeline")) step = 2;
+  else if (SECTION_KEYS.some(started)) step = 1;
+
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(t);
+  }, []);
+  const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
+
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const visible = SECTION_KEYS.filter(started);
+  const current = visible.find((k) => !parts[k]?.complete);
+
+  return (
+    <div className="mx-auto grid w-full max-w-6xl gap-6 px-4 pb-16 pt-6 sm:px-6 lg:grid-cols-[18rem_1fr]">
+      <aside className="lg:sticky lg:top-6 lg:self-start">
+        <div className="rounded-2xl border border-slate-100 bg-white p-5 shadow-sm">
+          <p className="text-sm text-slate-500">Pitching for</p>
+          <p className="truncate text-lg font-semibold">{company || "your client"}</p>
+          <ol className="mt-5 space-y-3">
+            {STEPS.map((label, i) => (
+              <li key={label} className="flex items-center gap-3 text-sm">
+                <StepIcon state={i < step ? "done" : i === step ? "active" : "pending"} />
+                <span className={i <= step ? "font-medium text-slate-900" : "text-slate-400"}>{label}</span>
+              </li>
+            ))}
+          </ol>
+          <div className="mt-5 h-1.5 overflow-hidden rounded-full bg-slate-100">
+            <div
+              className="h-full rounded-full bg-brand-600 transition-all duration-500"
+              style={{ width: `${Math.min(100, ((step + (visible.length / SECTION_KEYS.length) * 0.9) / STEPS.length) * 100)}%` }}
+            />
+          </div>
+          <p className="mt-2 text-xs text-slate-400">{seconds}s</p>
+        </div>
+      </aside>
+
+      <section className="min-w-0 rounded-2xl border border-slate-100 bg-white p-5 shadow-sm sm:p-8">
+        {parts.title?.value ? (
+          <h1 className="text-xl font-bold tracking-tight sm:text-2xl">{parts.title.value}</h1>
+        ) : (
+          <div className="h-7 w-2/3 animate-pulse rounded-lg bg-slate-100" />
+        )}
+        <div className="mt-6 space-y-6">
+          {visible.map((k) => (
+            <div key={k}>
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-brand-700">{SECTION_LABELS[k]}</h2>
+              <div className={`mt-2 ${k === current ? "caret" : ""}`}>
+                <Markdown text={parts[k]!.value} />
+              </div>
+            </div>
+          ))}
+          {visible.length === 0 && (
+            <div className="space-y-3">
+              {[90, 75, 82, 60].map((w, i) => (
+                <div key={i} className="h-4 animate-pulse rounded bg-slate-100" style={{ width: `${w}%` }} />
+              ))}
+              <p className="pt-2 text-sm text-slate-500">Reading your notes and working out what the client really needs…</p>
+            </div>
+          )}
+          {scoring && (
+            <p className="flex items-center gap-2 rounded-xl bg-brand-50 px-4 py-3 text-sm text-brand-800">
+              <Spinner /> Scoring the draft and predicting objections…
+            </p>
+          )}
+          <div ref={bottomRef} />
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function Spinner() {
+  return <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-brand-200 border-t-brand-600" />;
+}
+
+function StepIcon({ state }: { state: "done" | "active" | "pending" }) {
+  if (state === "done")
+    return (
+      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-brand-600 text-white">
+        <svg viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2.5">
+          <path d="m5 10.5 3 3 7-7" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </span>
+    );
+  if (state === "active")
+    return (
+      <span className="flex h-6 w-6 items-center justify-center">
+        <Spinner />
+      </span>
+    );
+  return <span className="h-6 w-6 rounded-full border-2 border-slate-200" />;
+}
