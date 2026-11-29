@@ -8,6 +8,7 @@ import { brandPreview } from "./brand";
 import {
   type BusinessProfile,
   EMPTY_TRACKING,
+  type Feedback,
   type Insights,
   type IntakeInput,
   type Proposal,
@@ -68,6 +69,25 @@ function open(): DB {
       updated_at INTEGER NOT NULL,
       profile TEXT NOT NULL DEFAULT '{}'
     );
+    CREATE TABLE IF NOT EXISTS feedback (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      proposal_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      message TEXT NOT NULL,
+      reply TEXT NOT NULL DEFAULT '',
+      resolved_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS feedback_proposal ON feedback (proposal_id);
+    CREATE TABLE IF NOT EXISTS emails (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_at INTEGER NOT NULL,
+      kind TEXT NOT NULL,
+      proposal_id TEXT NOT NULL,
+      workspace_id TEXT,
+      visitor TEXT NOT NULL,
+      ok INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS emails_time ON emails (created_at);
   `);
   migrate(db);
   return db;
@@ -85,6 +105,11 @@ const ADDED_COLUMNS: [name: string, definition: string][] = [
   ["view_count", "INTEGER NOT NULL DEFAULT 0"],
   ["accepted_at", "INTEGER"],
   ["accepted_name", "TEXT"],
+  // v4: emailing the client, and client change requests.
+  ["client_email", "TEXT NOT NULL DEFAULT ''"],
+  ["changes_at", "INTEGER"],
+  ["emailed_at", "INTEGER"],
+  ["email_count", "INTEGER NOT NULL DEFAULT 0"],
 ];
 
 /**
@@ -92,6 +117,7 @@ const ADDED_COLUMNS: [name: string, definition: string][] = [
  * v2: each proposal gets a secret edit token. Proposals saved before this
  * get one too, so their old /p/<id> link becomes a view-only link.
  * v3: proposals can belong to a workspace, and track sent, viewed and accepted.
+ * v4: a client email per proposal, client change requests (feedback table) and an email log for caps.
  */
 function migrate(db: DB): void {
   const cols = db.prepare("PRAGMA table_info(proposals)").all() as { name: string }[];
@@ -139,6 +165,10 @@ interface Row {
   view_count: number;
   accepted_at: number | null;
   accepted_name: string | null;
+  client_email: string | null;
+  changes_at: number | null;
+  emailed_at: number | null;
+  email_count: number | null;
   /** The owning workspace's profile JSON, joined in. */
   ws_profile?: string | null;
 }
@@ -174,6 +204,9 @@ function trackingOf(r: Row) {
     viewCount: r.view_count ?? 0,
     acceptedAt: r.accepted_at ?? null,
     acceptedName: r.accepted_name ?? null,
+    changesAt: r.changes_at ?? null,
+    emailedAt: r.emailed_at ?? null,
+    emailCount: r.email_count ?? 0,
   };
 }
 
@@ -195,6 +228,7 @@ function toProposal(r: Row): Proposal {
     title: r.title,
     intake: {
       clientName: r.client_name,
+      clientEmail: r.client_email ?? "",
       companyName: r.company_name,
       industry: r.industry,
       budget: r.budget,
@@ -207,6 +241,7 @@ function toProposal(r: Row): Proposal {
     tracking: trackingOf(r),
     brand: r.workspace_id ? brandPreview(parseProfile(r.ws_profile)) : null,
     inWorkspace: Boolean(r.workspace_id),
+    feedback: listFeedback(r.id),
   };
 }
 
@@ -222,8 +257,8 @@ export function createProposal(
   const now = Date.now();
   db()
     .prepare(
-      `INSERT INTO proposals (id, created_at, updated_at, title, client_name, company_name, industry, budget, timeline, notes, sections, source, edit_token, workspace_id)
-       VALUES (@id, @now, @now, @title, @clientName, @companyName, @industry, @budget, @timeline, @notes, @sections, @source, @editToken, @workspaceId)`,
+      `INSERT INTO proposals (id, created_at, updated_at, title, client_name, client_email, company_name, industry, budget, timeline, notes, sections, source, edit_token, workspace_id)
+       VALUES (@id, @now, @now, @title, @clientName, @clientEmail, @companyName, @industry, @budget, @timeline, @notes, @sections, @source, @editToken, @workspaceId)`,
     )
     .run({ id, now, title, ...input, sections: JSON.stringify(sections), source, editToken, workspaceId });
   return { id, editToken };
@@ -253,6 +288,20 @@ export function profileForProposal(id: string): BusinessProfile | null {
   return row ? parseProfile(row.profile) : null;
 }
 
+/** The workspace a proposal belongs to (its id and profile), or null. */
+export function workspaceOfProposal(id: string): { id: string; profile: BusinessProfile } | null {
+  const row = db()
+    .prepare("SELECT w.id, w.profile FROM proposals p JOIN workspaces w ON w.id = p.workspace_id WHERE p.id = ?")
+    .get(id) as { id: string; profile: string } | undefined;
+  return row ? { id: row.id, profile: parseProfile(row.profile) } : null;
+}
+
+/** The owner's edit token, for the link in the owner's own alert email. Server only. */
+export function editTokenFor(id: string): string | null {
+  const row = db().prepare("SELECT edit_token FROM proposals WHERE id = ?").get(id) as { edit_token: string | null } | undefined;
+  return row?.edit_token ?? null;
+}
+
 // ---------- client tracking ----------
 
 /** The owner copied the client link: Draft becomes Sent. */
@@ -273,6 +322,119 @@ export function markViewed(id: string): void {
     .run(Date.now(), id);
 }
 
+/** The client asked for changes: save what they wrote, and the proposal waits on the owner. */
+export function addFeedback(id: string, message: string): Feedback {
+  const now = Date.now();
+  const conn = db();
+  const r = conn.transaction(() => {
+    const ins = conn.prepare("INSERT INTO feedback (proposal_id, created_at, message) VALUES (?, ?, ?)").run(id, now, message);
+    conn
+      .prepare(
+        `UPDATE proposals SET status = CASE WHEN status = 'accepted' THEN status ELSE 'changes' END, changes_at = ?,
+           viewed_at = COALESCE(viewed_at, ?) WHERE id = ?`,
+      )
+      .run(now, now, id);
+    return ins;
+  })();
+  return { id: Number(r.lastInsertRowid), createdAt: now, message, reply: "", resolvedAt: null };
+}
+
+interface FeedbackRow {
+  id: number;
+  created_at: number;
+  message: string;
+  reply: string;
+  resolved_at: number | null;
+}
+
+const toFeedback = (f: FeedbackRow): Feedback => ({
+  id: f.id,
+  createdAt: f.created_at,
+  message: f.message,
+  reply: f.reply,
+  resolvedAt: f.resolved_at,
+});
+
+/** A proposal's change requests, newest first. */
+export function listFeedback(id: string): Feedback[] {
+  const rows = db()
+    .prepare("SELECT id, created_at, message, reply, resolved_at FROM feedback WHERE proposal_id = ? ORDER BY id DESC LIMIT 20")
+    .all(id) as FeedbackRow[];
+  return rows.map(toFeedback);
+}
+
+/** One change request, only if it belongs to this proposal. */
+export function getFeedback(id: string, feedbackId: number): Feedback | null {
+  const row = db()
+    .prepare("SELECT id, created_at, message, reply, resolved_at FROM feedback WHERE id = ? AND proposal_id = ?")
+    .get(feedbackId, id) as FeedbackRow | undefined;
+  return row ? toFeedback(row) : null;
+}
+
+/** Save the owner's reply draft to a change request. */
+export function saveFeedbackReply(id: string, feedbackId: number, reply: string): boolean {
+  return db().prepare("UPDATE feedback SET reply = ? WHERE id = ? AND proposal_id = ?").run(reply, feedbackId, id).changes > 0;
+}
+
+/** Change requests sent for one proposal since a time (to stop a client link being used to flood the owner). */
+export function countFeedbackSince(id: string, sinceMs: number): number {
+  return (db().prepare("SELECT COUNT(*) AS n FROM feedback WHERE proposal_id = ? AND created_at > ?").get(id, sinceMs) as { n: number }).n;
+}
+
+/** The owner can correct the client's email before sending. */
+export function setClientEmail(id: string, email: string): void {
+  db().prepare("UPDATE proposals SET client_email = ? WHERE id = ?").run(email, id);
+}
+
+/**
+ * The proposal was emailed to the client: it's Sent and waiting on them again, and any open
+ * change requests are answered. An accepted proposal stays accepted.
+ */
+export function markEmailed(id: string): void {
+  const now = Date.now();
+  const conn = db();
+  conn.transaction(() => {
+    conn
+      .prepare(
+        `UPDATE proposals SET status = CASE WHEN status = 'accepted' THEN status ELSE 'sent' END,
+           sent_at = COALESCE(sent_at, ?), emailed_at = ?, email_count = email_count + 1 WHERE id = ?`,
+      )
+      .run(now, now, id);
+    conn.prepare("UPDATE feedback SET resolved_at = ? WHERE proposal_id = ? AND resolved_at IS NULL").run(now, id);
+  })();
+}
+
+// ---------- email log (for caps) ----------
+
+export type EmailKind = "proposal" | "alert";
+
+export function recordEmail(e: { kind: EmailKind; proposalId: string; workspaceId: string | null; visitor: string; ok: boolean }): void {
+  db()
+    .prepare("INSERT INTO emails (created_at, kind, proposal_id, workspace_id, visitor, ok) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(Date.now(), e.kind, e.proposalId, e.workspaceId, e.visitor, e.ok ? 1 : 0);
+}
+
+/** Emails tried since a time, by one of: the whole site, a workspace, a proposal (of a kind), or a visitor. */
+export function countEmailsSince(
+  sinceMs: number,
+  by: { workspaceId?: string; proposalId?: string; kind?: EmailKind; visitor?: string } = {},
+): number {
+  const where = ["created_at > ?"];
+  const args: (string | number)[] = [sinceMs];
+  const filters: [column: string, value: string | undefined][] = [
+    ["workspace_id", by.workspaceId],
+    ["proposal_id", by.proposalId],
+    ["kind", by.kind],
+    ["visitor", by.visitor],
+  ];
+  for (const [column, value] of filters) {
+    if (!value) continue;
+    where.push(`${column} = ?`);
+    args.push(value);
+  }
+  return (db().prepare(`SELECT COUNT(*) AS n FROM emails WHERE ${where.join(" AND ")}`).get(...args) as { n: number }).n;
+}
+
 /** The client accepted. Only the first acceptance counts. Returns false if it was already accepted. */
 export function acceptProposal(id: string, name: string): boolean {
   const now = Date.now();
@@ -289,8 +451,8 @@ export function acceptProposal(id: string, name: string): boolean {
 export function resetTracking(id: string): void {
   db()
     .prepare(
-      `UPDATE proposals SET status = 'draft', sent_at = NULL, viewed_at = NULL, view_count = 0, accepted_at = NULL, accepted_name = NULL
-       WHERE id = ?`,
+      `UPDATE proposals SET status = 'draft', sent_at = NULL, viewed_at = NULL, view_count = 0, accepted_at = NULL, accepted_name = NULL,
+         changes_at = NULL WHERE id = ?`,
     )
     .run(id);
 }
@@ -351,6 +513,7 @@ export function listProposals(workspaceId: string): ProposalSummary[] {
       editToken: r.edit_token ?? "",
       title: r.title,
       clientName: r.client_name,
+      clientEmail: r.client_email ?? "",
       companyName: r.company_name,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
@@ -401,7 +564,7 @@ export function visitorKey(ip: string): string {
 }
 
 /** AI calls, plus "workspace" (making a workspace), which has its own limit and doesn't use the AI. */
-export type GenerationKind = "proposal" | "score" | "fix" | "rewrite" | "workspace";
+export type GenerationKind = "proposal" | "score" | "fix" | "rewrite" | "reply" | "workspace" | "feedback";
 
 export function countForVisitorSince(visitor: string, sinceMs: number, kinds: readonly GenerationKind[]): number {
   const marks = kinds.map(() => "?").join(", ");
@@ -414,7 +577,7 @@ export function countForVisitorSince(visitor: string, sinceMs: number, kinds: re
 /** AI calls across the whole site since a time. Other actions (like making a workspace) don't count. */
 export function countAllSince(sinceMs: number): number {
   const r = db()
-    .prepare(`SELECT COUNT(*) AS n FROM generations WHERE created_at > ? AND kind IN ('proposal', 'score', 'fix', 'rewrite')`)
+    .prepare(`SELECT COUNT(*) AS n FROM generations WHERE created_at > ? AND kind IN ('proposal', 'score', 'fix', 'rewrite', 'reply')`)
     .get(sinceMs) as { n: number };
   return r.n;
 }

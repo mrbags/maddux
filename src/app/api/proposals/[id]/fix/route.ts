@@ -1,5 +1,5 @@
 import { AIUnavailable, generateFix, generateInsights, isAIConfigured, isMockMode, safeJson } from "@/lib/ai";
-import { canEdit, getProposal, profileForProposal, saveInsights, updateProposal } from "@/lib/db";
+import { canEdit, getFeedback, getProposal, profileForProposal, saveInsights, updateProposal } from "@/lib/db";
 import { describe, editTokenOf, ndjson } from "@/lib/ndjson";
 import { checkAndRecord } from "@/lib/ratelimit";
 import type { FixEvent } from "@/lib/types";
@@ -10,7 +10,7 @@ export const maxDuration = 180;
 
 /**
  * "Fix it for me": rewrite the sections needed to resolve one weakness,
- * recommendation or objection, save them, then re-score.
+ * recommendation, objection, or a client's change request, save them, then re-score.
  * Owner only. Counts as one AI edit (the re-score is included).
  */
 export async function POST(req: Request, ctx: RouteContext<"/api/proposals/[id]/fix">) {
@@ -27,9 +27,19 @@ export async function POST(req: Request, ctx: RouteContext<"/api/proposals/[id]/
   }
   const request = parseFixRequest(body);
   const insights = proposal.insights;
-  if (!request || !insights) return Response.json({ error: "Invalid request." }, { status: 400 });
-  const issue = issueText(insights, request.kind, request.index);
-  const detail = issueDetail(insights, request.kind, request.index);
+  if (!request) return Response.json({ error: "Invalid request." }, { status: 400 });
+  let issue: string | null;
+  let detail: string | null;
+  if (request.kind === "feedback") {
+    // The client's own words, read from the database rather than trusted from the browser.
+    const fb = getFeedback(id, request.index);
+    issue = fb?.message ?? null;
+    detail = fb ? `"${fb.message}"` : null;
+  } else {
+    if (!insights) return Response.json({ error: "Invalid request." }, { status: 400 });
+    issue = issueText(insights, request.kind, request.index);
+    detail = issueDetail(insights, request.kind, request.index);
+  }
   if (!issue || !detail) {
     return Response.json({ error: "That point has changed since the last score. Refresh and try again." }, { status: 409 });
   }
@@ -76,8 +86,8 @@ export async function POST(req: Request, ctx: RouteContext<"/api/proposals/[id]/
           safeJson(
             await generateInsights(updated.intake, updated.title, updated.sections, {
               profile,
-              previousScore: insights.score,
-              revisedFor: issue,
+              previousScore: insights?.score,
+              revisedFor: request.kind === "feedback" ? `the client's request: ${issue}` : issue,
             }),
           ),
         );
@@ -85,7 +95,7 @@ export async function POST(req: Request, ctx: RouteContext<"/api/proposals/[id]/
       } catch (err) {
         console.error("[maddux] re-score after fix failed:", describe(err));
       }
-      send({ type: "insights", insights: next, previousScore: insights.score });
+      send({ type: "insights", insights: next, previousScore: insights?.score ?? null });
     },
     (message) => ({ type: "error", message }),
   );

@@ -9,7 +9,7 @@ export async function GET(req: Request, ctx: RouteContext<"/api/proposals/[id]/s
   if (!canEdit(id, editTokenOf(req))) return Response.json({ error: "Not found." }, { status: 404 });
   const p = getProposal(id);
   if (!p) return Response.json({ error: "Not found." }, { status: 404 });
-  return Response.json({ tracking: p.tracking, inWorkspace: p.inWorkspace });
+  return Response.json({ tracking: p.tracking, inWorkspace: p.inWorkspace, feedback: p.feedback });
 }
 
 /** { action: "sent" } marks it sent (copying the client link does this); "reset" sets it back to a draft. */

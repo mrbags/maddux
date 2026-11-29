@@ -42,6 +42,8 @@ export interface Insights {
 
 export interface IntakeInput {
   clientName: string;
+  /** Where Approve and send emails the proposal. Required for new proposals; older ones may not have it. */
+  clientEmail: string;
   companyName: string;
   industry: string;
   budget: string;
@@ -51,15 +53,18 @@ export interface IntakeInput {
 
 export type ProposalSource = "ai" | "mock" | "sample";
 
-/** Where a proposal stands with the client. */
-export const STATUSES = ["draft", "sent", "viewed", "accepted"] as const;
+/** Where a proposal stands with the client. "changes" is a side step: the client asked for changes. */
+export const STATUSES = ["draft", "sent", "viewed", "changes", "accepted"] as const;
 export type ProposalStatus = (typeof STATUSES)[number];
 export const STATUS_LABELS: Record<ProposalStatus, string> = {
   draft: "Draft",
   sent: "Sent",
   viewed: "Viewed",
+  changes: "Changes requested",
   accepted: "Accepted",
 };
+/** The main path shown on the status stepper. */
+export const STEPPER = ["draft", "sent", "viewed", "accepted"] as const;
 
 export interface Tracking {
   status: ProposalStatus;
@@ -69,6 +74,22 @@ export interface Tracking {
   acceptedAt: number | null;
   /** The name the client typed when accepting. Owner only, never sent to the client view. */
   acceptedName: string | null;
+  /** When the client last asked for changes. */
+  changesAt: number | null;
+  /** When the proposal was last emailed to the client, and how many times. */
+  emailedAt: number | null;
+  emailCount: number;
+}
+
+/** A client's request for changes, and the owner's answer. Owner only. */
+export interface Feedback {
+  id: number;
+  createdAt: number;
+  message: string;
+  /** The owner's reply, drafted with Maddux or typed. Sent with the next Approve and send. */
+  reply: string;
+  /** When it was answered by an Approve and send; null while open. */
+  resolvedAt: number | null;
 }
 
 /** One service the business offers, with how it charges for it. */
@@ -107,6 +128,8 @@ export interface Proposal {
   brand: Brand | null;
   /** Whether the proposal is in a workspace (owner view only; always false for the client). */
   inWorkspace: boolean;
+  /** The client's change requests, newest first. Owner only; always empty for the client. */
+  feedback: Feedback[];
 }
 
 /** A row on the dashboard. */
@@ -130,6 +153,9 @@ export const EMPTY_TRACKING: Tracking = {
   viewCount: 0,
   acceptedAt: null,
   acceptedName: null,
+  changesAt: null,
+  emailedAt: null,
+  emailCount: 0,
 };
 
 export const LIMITS = {
@@ -140,6 +166,10 @@ export const LIMITS = {
   titleMax: 200,
   instructionMax: 300,
   acceptNameMax: 80,
+  emailMax: 200,
+  feedbackMin: 5,
+  feedbackMax: 2000,
+  replyMax: 4000,
   profileFieldMax: 120,
   servicesMax: 12,
   serviceNoteMax: 200,
@@ -157,8 +187,8 @@ export const REWRITE_STYLES = {
 } as const;
 export type RewriteStyle = keyof typeof REWRITE_STYLES | "custom";
 
-/** Which insight a "Fix it" request points at. */
-export type FixKind = "weakness" | "recommendation" | "objection";
+/** Which insight a "Fix it" request points at. "feedback" is a client's change request (index is its id). */
+export type FixKind = "weakness" | "recommendation" | "objection" | "feedback";
 
 /** Events sent from /api/generate as newline-delimited JSON. */
 export type GenerateEvent =

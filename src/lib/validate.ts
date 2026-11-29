@@ -21,6 +21,16 @@ function str(v: unknown, max: number): string {
   return typeof v === "string" ? v.trim().slice(0, max) : "";
 }
 
+const EMAIL = /^[^\s@<>"(),;:\\[\]]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/;
+
+/** A single plain email address (no names, no lists), or null. */
+export function cleanEmail(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const s = v.trim();
+  if (!s || s.length > LIMITS.emailMax || !EMAIL.test(s)) return null;
+  return s;
+}
+
 /** Clean up and check the intake form. Returns an error message or the cleaned input. */
 export function parseIntake(body: unknown): { ok: true; input: IntakeInput } | { ok: false; error: string } {
   const b = (body ?? {}) as Record<string, unknown>;
@@ -28,8 +38,13 @@ export function parseIntake(body: unknown): { ok: true; input: IntakeInput } | {
   if (rawNotes.length > LIMITS.notesMax) {
     return { ok: false, error: `Discovery notes are limited to ${LIMITS.notesMax.toLocaleString()} characters.` };
   }
+  const rawEmail = typeof b.clientEmail === "string" ? b.clientEmail.trim() : "";
+  const clientEmail = cleanEmail(rawEmail);
+  if (!rawEmail) return { ok: false, error: "Add your client's email address. Approve and send emails the proposal there." };
+  if (!clientEmail) return { ok: false, error: "That client email address doesn't look right." };
   const input: IntakeInput = {
     clientName: str(b.clientName, LIMITS.fieldMax),
+    clientEmail,
     companyName: str(b.companyName, LIMITS.fieldMax),
     industry: str(b.industry, LIMITS.fieldMax),
     budget: str(b.budget, LIMITS.fieldMax),
@@ -116,13 +131,18 @@ export function parseFixRequest(body: unknown): { kind: FixKind; index: number }
   if (!body || typeof body !== "object") return null;
   const b = body as Record<string, unknown>;
   const kind = b.kind;
+  if (kind === "feedback") {
+    // For a client's change request, index is the request's id.
+    if (typeof b.index !== "number" || !Number.isSafeInteger(b.index) || b.index < 1) return null;
+    return { kind, index: b.index };
+  }
   if (kind !== "weakness" && kind !== "recommendation" && kind !== "objection") return null;
   if (typeof b.index !== "number" || !Number.isInteger(b.index) || b.index < 0 || b.index > 10) return null;
   return { kind, index: b.index };
 }
 
 /** The text of the insight a fix points at, read from the saved insights rather than trusted from the browser. */
-export function issueText(insights: Insights, kind: FixKind, index: number): string | null {
+export function issueText(insights: Insights, kind: Exclude<FixKind, "feedback">, index: number): string | null {
   if (kind === "objection") {
     const o = insights.objections[index];
     return o ? o.objection : null;
@@ -132,7 +152,7 @@ export function issueText(insights: Insights, kind: FixKind, index: number): str
 }
 
 /** For objections, give the model the reason too, so the fix targets the real worry. */
-export function issueDetail(insights: Insights, kind: FixKind, index: number): string | null {
+export function issueDetail(insights: Insights, kind: Exclude<FixKind, "feedback">, index: number): string | null {
   const text = issueText(insights, kind, index);
   if (!text) return null;
   if (kind !== "objection") return text;
@@ -245,7 +265,7 @@ export function parseProfileInput(body: unknown): { ok: true; profile: BusinessP
   const logo = cleanLogo(b.logo);
   if (!logo.ok) return logo;
   const email = str(b.email, LIMITS.profileFieldMax);
-  if (email && !/^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(email)) return { ok: false, error: "That email address doesn't look right." };
+  if (email && !cleanEmail(email)) return { ok: false, error: "That email address doesn't look right." };
   const websiteRaw = str(b.website, LIMITS.logoUrlMax);
   const website = cleanWebsite(websiteRaw);
   if (websiteRaw && !website) return { ok: false, error: "That website address doesn't look right." };
@@ -281,4 +301,38 @@ export function parseEditLink(v: unknown): { id: string; token: string } | null 
   if (typeof v !== "string") return null;
   const m = v.trim().match(/\/p\/([a-z0-9]{6,20})\/edit\/([a-z0-9]{6,40})\/?(?:[?#].*)?$/);
   return m ? { id: m[1], token: m[2] } : null;
+}
+
+/** A client's change request: what they'd like changed, or what worries them. */
+export function parseFeedback(body: unknown): { ok: true; message: string } | { ok: false; error: string } {
+  const raw = body && typeof body === "object" ? (body as Record<string, unknown>).message : null;
+  const message = typeof raw === "string" ? raw.replace(/\r\n/g, "\n").trim() : "";
+  if (message.length < LIMITS.feedbackMin) return { ok: false, error: "Say a little about what you'd like changed." };
+  if (message.length > LIMITS.feedbackMax) {
+    return { ok: false, error: `Keep it under ${LIMITS.feedbackMax.toLocaleString()} characters.` };
+  }
+  return { ok: true, message };
+}
+
+/** The owner's reply to a change request, typed or edited after Maddux drafts it. */
+export function parseReply(body: unknown): string | null {
+  const raw = body && typeof body === "object" ? (body as Record<string, unknown>).reply : null;
+  if (typeof raw !== "string") return null;
+  const reply = raw.replace(/\r\n/g, "\n").trim();
+  return reply.length <= LIMITS.replyMax ? reply : null;
+}
+
+/** Approve and send: an optional corrected client email, and an optional note to the client. */
+export function parseSendRequest(
+  body: unknown,
+): { ok: true; clientEmail: string | null; message: string } | { ok: false; error: string } {
+  const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+  let clientEmail: string | null = null;
+  if (typeof b.clientEmail === "string" && b.clientEmail.trim()) {
+    clientEmail = cleanEmail(b.clientEmail);
+    if (!clientEmail) return { ok: false, error: "That client email address doesn't look right." };
+  }
+  const message = typeof b.message === "string" ? b.message.replace(/\r\n/g, "\n").trim() : "";
+  if (message.length > LIMITS.replyMax) return { ok: false, error: `Keep the note under ${LIMITS.replyMax.toLocaleString()} characters.` };
+  return { ok: true, clientEmail, message };
 }

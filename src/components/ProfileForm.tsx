@@ -79,7 +79,14 @@ export function ProfileForm({
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Business name" value={p.businessName} onChange={(v) => set("businessName", v)} placeholder="Byers Studio" />
             <Field label="Tagline" value={p.tagline} onChange={(v) => set("tagline", v)} placeholder="Websites for local businesses" />
-            <Field label="Email" type="email" value={p.email} onChange={(v) => set("email", v)} placeholder="hello@example.com" />
+            <Field
+              label="Email"
+              type="email"
+              value={p.email}
+              onChange={(v) => set("email", v)}
+              placeholder="hello@example.com"
+              hint="Client replies and change requests come here."
+            />
             <Field label="Website" value={p.website} onChange={(v) => set("website", v)} placeholder="example.com" />
           </div>
           <div className="mt-5">
@@ -246,12 +253,14 @@ function Field({
   onChange,
   placeholder,
   type = "text",
+  hint,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
   type?: string;
+  hint?: string;
 }) {
   const id = `profile-${label.toLowerCase().replace(/\s+/g, "-")}`;
   return (
@@ -268,6 +277,7 @@ function Field({
         placeholder={placeholder}
         className={`${INPUT} mt-1.5`}
       />
+      {hint && <p className="mt-1 text-xs text-slate-500">{hint}</p>}
     </div>
   );
 }

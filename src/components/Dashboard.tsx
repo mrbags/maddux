@@ -238,7 +238,16 @@ function ProposalsTab({
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <Stat label="Open pipeline" value={formatMoney(stats.open)} note={`${proposals.length - stats.counts.accepted} not yet accepted`} />
           <Stat label="Won" value={formatMoney(stats.won)} note={`${stats.counts.accepted} accepted`} tone="good" />
-          <Stat label="Waiting on the client" value={String(stats.counts.sent + stats.counts.viewed)} note={`${stats.counts.viewed} opened, ${stats.counts.sent} not yet`} />
+          {stats.counts.changes > 0 ? (
+            <Stat
+              label="Waiting on you"
+              value={String(stats.counts.changes)}
+              note={`${stats.counts.changes === 1 ? "client asked" : "clients asked"} for changes · ${stats.counts.sent + stats.counts.viewed} with clients`}
+              tone="warn"
+            />
+          ) : (
+            <Stat label="Waiting on the client" value={String(stats.counts.sent + stats.counts.viewed)} note={`${stats.counts.viewed} opened, ${stats.counts.sent} not yet`} />
+          )}
           <Stat label="Win rate" value={stats.winRate === null ? "–" : `${stats.winRate}%`} note="of proposals sent" />
         </div>
       )}
@@ -287,11 +296,17 @@ function GettingStarted({ hasProfile, hasProposal, onEditProfile }: { hasProfile
   );
 }
 
-function Stat({ label, value, note, tone }: { label: string; value: string; note: string; tone?: "good" }) {
+function Stat({ label, value, note, tone }: { label: string; value: string; note: string; tone?: "good" | "warn" }) {
   return (
-    <div className="rounded-2xl border border-slate-100 bg-white p-4 shadow-sm">
+    <div className={`rounded-2xl border p-4 shadow-sm ${tone === "warn" ? "border-amber-200 bg-amber-50" : "border-slate-100 bg-white"}`}>
       <p className="text-xs font-medium text-slate-500">{label}</p>
-      <p className={`mt-1 text-2xl font-bold tracking-tight ${tone === "good" ? "text-emerald-700" : "text-slate-900"}`}>{value}</p>
+      <p
+        className={`mt-1 text-2xl font-bold tracking-tight ${
+          tone === "good" ? "text-emerald-700" : tone === "warn" ? "text-amber-700" : "text-slate-900"
+        }`}
+      >
+        {value}
+      </p>
       <p className="mt-0.5 text-xs text-slate-400">{note}</p>
     </div>
   );
@@ -335,9 +350,11 @@ function ProposalRow({ p, onCopyClientLink }: { p: ProposalSummary; onCopyClient
         <Link
           href={editHref}
           onClick={() => p.editToken && rememberEditLink(p.id, p.editToken)}
-          className="rounded-full bg-brand-600 px-3 py-1.5 font-medium text-white hover:bg-brand-700"
+          className={`rounded-full px-3 py-1.5 font-medium text-white ${
+            p.tracking.status === "changes" ? "bg-amber-600 hover:bg-amber-700" : "bg-brand-600 hover:bg-brand-700"
+          }`}
         >
-          Open editor
+          {p.tracking.status === "changes" ? "Answer their request" : "Open editor"}
         </Link>
         <button onClick={onCopyClientLink} className="rounded-full border border-slate-200 px-3 py-1.5 font-medium text-slate-700 hover:border-brand-200 hover:text-brand-700">
           Copy client link

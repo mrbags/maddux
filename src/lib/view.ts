@@ -8,11 +8,27 @@ import { EMPTY_TRACKING, type Proposal } from "./types";
  */
 export function toClientView(p: Proposal): Proposal {
   const accepted = p.tracking.acceptedAt !== null;
+  // The client may see that their own change request was sent, but not what was written or answered.
+  const changes = !accepted && p.tracking.status === "changes";
   return {
     ...p,
-    intake: { clientName: p.intake.clientName, companyName: p.intake.companyName, industry: "", budget: "", timeline: "", notes: "" },
+    intake: {
+      clientName: p.intake.clientName,
+      clientEmail: "",
+      companyName: p.intake.companyName,
+      industry: "",
+      budget: "",
+      timeline: "",
+      notes: "",
+    },
     insights: null,
-    tracking: { ...EMPTY_TRACKING, status: accepted ? "accepted" : "draft", acceptedAt: p.tracking.acceptedAt },
+    tracking: {
+      ...EMPTY_TRACKING,
+      status: accepted ? "accepted" : changes ? "changes" : "draft",
+      acceptedAt: p.tracking.acceptedAt,
+      changesAt: changes ? p.tracking.changesAt : null,
+    },
     inWorkspace: false,
+    feedback: [],
   };
 }

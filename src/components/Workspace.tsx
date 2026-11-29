@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BrandBlock, BrandLogo } from "./BrandBlock";
+import { ClientRequests, SendPanel } from "./ClientRequests";
 import { type FixState, InsightsPanel, copyText } from "./InsightsPanel";
 import { Logo } from "./Logo";
 import { Markdown, toPlainText } from "./Markdown";
@@ -11,6 +12,7 @@ import { rememberEditLink, savedEditToken } from "@/lib/edit-links";
 import { readNdjson } from "@/lib/read-ndjson";
 import { savedWorkspace, startWorkspace } from "@/lib/workspace-link";
 import {
+  type Feedback,
   type FixEvent,
   type FixKind,
   type Insights,
@@ -35,6 +37,12 @@ type SaveState = "idle" | "saving" | "saved" | "error";
  */
 export type WorkspaceMode = "edit" | "client" | "sample";
 
+/** What the editor needs to know to offer Approve and send. */
+export interface EmailSetup {
+  configured: boolean;
+  ownerEmail: string | null;
+}
+
 const HINT_KEY = "maddux:edit-hint-dismissed";
 
 export function Workspace({
@@ -42,11 +50,13 @@ export function Workspace({
   mode,
   editToken,
   notice,
+  emailSetup,
 }: {
   proposal: Proposal;
   mode: WorkspaceMode;
   editToken?: string;
   notice?: "fallback" | null;
+  emailSetup?: EmailSetup;
 }) {
   const editable = mode === "edit" && Boolean(editToken);
   const [sections, setSections] = useState<Sections>(proposal.sections);
@@ -72,8 +82,20 @@ export function Workspace({
   const [inWorkspace, setInWorkspace] = useState(proposal.inWorkspace);
   const [workspaceToken, setWorkspaceToken] = useState<string | null>(null);
   const [addingToDashboard, setAddingToDashboard] = useState(false);
+  const [feedback, setFeedback] = useState<Feedback[]>(proposal.feedback);
+  const [replies, setReplies] = useState<Record<number, string>>(() =>
+    Object.fromEntries(proposal.feedback.map((f) => [f.id, f.reply])),
+  );
+  const [drafting, setDrafting] = useState<number | null>(null);
+  const [draftError, setDraftError] = useState<{ id: number; message: string } | null>(null);
+  const [clientEmail, setClientEmail] = useState(proposal.intake.clientEmail);
+  const [sendOpen, setSendOpen] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<{ message: string; copyLink: boolean } | null>(null);
+  const replyTimers = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
 
-  const busy = rescoring || fixing !== null || rewriting !== null;
+  const busy = rescoring || fixing !== null || rewriting !== null || drafting !== null || sending;
+  const openRequests = feedback.filter((f) => f.resolvedAt === null);
   const authHeaders: Record<string, string> = editToken ? { "x-edit-token": editToken } : {};
 
   const pending = useRef<{ title?: string; sections: Partial<Sections> }>({ sections: {} });
@@ -120,6 +142,12 @@ export function Workspace({
         const data = await res.json();
         if (data.tracking) setTracking(data.tracking);
         if (typeof data.inWorkspace === "boolean") setInWorkspace(data.inWorkspace);
+        if (Array.isArray(data.feedback)) {
+          const list = data.feedback as Feedback[];
+          setFeedback(list);
+          // New requests get the saved reply; ones already open here keep what the owner is typing.
+          setReplies((r) => ({ ...Object.fromEntries(list.map((f) => [f.id, f.reply])), ...r }));
+        }
       } catch {
         /* try again next time */
       }
@@ -393,6 +421,86 @@ export function Workspace({
     }
   }
 
+  function changeReply(id: number, text: string) {
+    setReplies((r) => ({ ...r, [id]: text }));
+    clearTimeout(replyTimers.current[id]);
+    replyTimers.current[id] = setTimeout(() => {
+      void fetch(`/api/proposals/${proposal.id}/feedback/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ reply: text }),
+        keepalive: true,
+      }).catch(() => {});
+    }, 700);
+  }
+
+  async function draftReply(id: number) {
+    if (busy) return;
+    setDraftError(null);
+    setDrafting(id);
+    await flush();
+    try {
+      const res = await fetch(`/api/proposals/${proposal.id}/feedback/${id}/reply`, { method: "POST", headers: authHeaders });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || typeof data.reply !== "string") throw new Error(data.error || "Couldn't draft a reply just now.");
+      clearTimeout(replyTimers.current[id]);
+      setReplies((r) => ({ ...r, [id]: data.reply }));
+    } catch (err) {
+      setDraftError({ id, message: err instanceof Error ? err.message : "Couldn't draft a reply just now." });
+    } finally {
+      setDrafting(null);
+    }
+  }
+
+  /** The note that goes with Approve and send: the owner's replies to any open requests. */
+  function defaultNote(): string {
+    return openRequests
+      .map((f) => (replies[f.id] ?? f.reply).trim())
+      .filter(Boolean)
+      .join("\n\n");
+  }
+
+  function openSend() {
+    setSendError(null);
+    setSendOpen(true);
+    setShareOpen(false);
+  }
+
+  async function approveAndSend(to: string, note: string) {
+    if (!editToken || sending) return;
+    setSending(true);
+    setSendError(null);
+    await flush();
+    try {
+      const res = await fetch(`/api/proposals/${proposal.id}/send`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ clientEmail: to, message: note }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSendError({ message: data.error || "The email didn't go out. Try again in a minute.", copyLink: Boolean(data.copyLink) });
+        return;
+      }
+      if (data.tracking) setTracking(data.tracking);
+      if (Array.isArray(data.feedback)) setFeedback(data.feedback);
+      setClientEmail(to);
+      setSendOpen(false);
+      flash(`Emailed to ${data.to || to}`, 3500);
+    } catch {
+      setSendError({ message: "The email didn't go out. Check your connection and try again.", copyLink: true });
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function copyClientLinkInstead() {
+    const ok = await copyText(links().client);
+    flash(ok ? "Client link copied. Paste it into an email to your client." : "Couldn't copy link", 3500);
+    if (ok && tracking.status === "draft") void setStatus("sent");
+    setSendOpen(false);
+  }
+
   async function addToDashboard() {
     if (!editToken || addingToDashboard) return;
     setAddingToDashboard(true);
@@ -521,8 +629,8 @@ export function Workspace({
         <div className="no-print border-b border-amber-100 bg-amber-50">
           <div className="mx-auto flex max-w-6xl items-start justify-between gap-3 px-4 py-3 text-sm text-amber-900 sm:items-center sm:px-6">
             <p>
-              <span className="font-semibold">This is your private editing link.</span> Bookmark it to come back. To send the proposal to
-              your client, use Share and copy the view-only client link.
+              <span className="font-semibold">This is your private editing link.</span> Bookmark it to come back. When the proposal is
+              ready, press Approve and send to email it to your client, or copy the view-only client link from Share.
             </p>
             <button onClick={dismissHint} className="shrink-0 font-semibold text-amber-800 hover:underline">
               Got it
@@ -538,6 +646,7 @@ export function Workspace({
           dashboardHref={inWorkspace && workspaceToken ? `/w/${workspaceToken}` : null}
           adding={addingToDashboard}
           onAddToDashboard={addToDashboard}
+          onApproveAndSend={openSend}
           onMarkSent={() => setStatus("sent")}
           onReset={() => setStatus("reset")}
         />
@@ -551,6 +660,9 @@ export function Workspace({
             </button>
             <button onClick={() => setTab("insights")} className={`rounded-full py-2 ${tab === "insights" ? "bg-white shadow-sm" : "text-slate-500"}`}>
               Insights{insights ? ` · ${insights.score}` : ""}
+              {openRequests.length > 0 && (
+                <span className="ml-1.5 inline-block h-2 w-2 rounded-full bg-amber-500 align-middle" aria-label={`${openRequests.length} client request`} />
+              )}
             </button>
           </div>
         </div>
@@ -608,8 +720,10 @@ export function Workspace({
             <AcceptCard
               proposalId={proposal.id}
               acceptedAt={tracking.acceptedAt}
+              changesAt={tracking.changesAt}
               businessName={proposal.brand?.businessName || ""}
               onAccepted={(acceptedAt) => setTracking((t) => ({ ...t, status: "accepted", acceptedAt }))}
+              onChangesRequested={(changesAt) => setTracking((t) => ({ ...t, status: "changes", changesAt }))}
             />
           )}
           {mode === "client" && (
@@ -624,7 +738,22 @@ export function Workspace({
 
         {showInsights && (
           <aside className={`${tab === "insights" ? "block" : "hidden"} no-print lg:block`}>
-            <div className="lg:sticky lg:top-20">
+            <div className="space-y-4 lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto">
+              {editable && (
+                <ClientRequests
+                  feedback={feedback}
+                  replies={replies}
+                  onReplyChange={changeReply}
+                  onDraftReply={draftReply}
+                  drafting={drafting}
+                  draftError={draftError}
+                  onFix={(id) => fix("feedback", id)}
+                  fixingId={fixing?.kind === "feedback" ? fixing.index : null}
+                  fixStage={fixing?.kind === "feedback" ? fixing.stage : null}
+                  busy={busy}
+                  onApproveAndSend={openSend}
+                />
+              )}
               <InsightsPanel
                 insights={insights}
                 previousScore={previousScore}
@@ -642,6 +771,23 @@ export function Workspace({
           </aside>
         )}
       </main>
+
+      {editable && sendOpen && (
+        <SendPanel
+          clientEmail={clientEmail}
+          ownerEmail={emailSetup?.ownerEmail ?? null}
+          emailConfigured={emailSetup?.configured ?? false}
+          inWorkspace={inWorkspace}
+          updated={tracking.emailCount > 0}
+          defaultNote={defaultNote()}
+          sending={sending}
+          error={sendError?.message ?? null}
+          showCopy={sendError?.copyLink ?? false}
+          onSend={approveAndSend}
+          onCopyLink={copyClientLinkInstead}
+          onClose={() => !sending && setSendOpen(false)}
+        />
+      )}
 
       {toast && (
         <div className="no-print fixed inset-x-0 bottom-6 z-30 flex justify-center px-4" role="status">

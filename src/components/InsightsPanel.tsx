@@ -207,7 +207,7 @@ function ObjectionCard({
   );
 }
 
-function FixButton({
+export function FixButton({
   onClick,
   state,
   disabled,

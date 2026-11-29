@@ -10,6 +10,9 @@
 
 set -euo pipefail
 
+# Everything runs from main(), so bash has read the whole script before the git update
+# below replaces this file.
+main() {
 DOMAIN="${DOMAIN:-maddux.phineas.cloud}"
 REPO_URL="${REPO_URL:-https://github.com/mrbags/maddux.git}"
 BRANCH="${BRANCH:-main}"
@@ -77,6 +80,8 @@ MADDUX_SALT=$SALT
 NEXT_PUBLIC_SITE_URL=https://$DOMAIN
 MADDUX_MOCK=0
 PORT=$PORT
+RESEND_API_KEY=
+MADDUX_EMAIL_FROM=
 EOF
   unset KEY
   [ -n "$(grep '^ANTHROPIC_API_KEY=.' "$ENV_FILE" || true)" ] || warn "No API key yet. Add it later with: sudo nano $ENV_FILE  (then: sudo -u $APP_USER pm2 restart maddux --update-env)"
@@ -85,6 +90,11 @@ else
 fi
 chown "$APP_USER:$APP_USER" "$ENV_FILE"
 chmod 600 "$ENV_FILE"
+
+# Email (Approve and send, change-request alerts). Asks only when no Resend key is set yet.
+if [ -t 0 ] && [ -z "$(grep -E '^RESEND_API_KEY=.' "$ENV_FILE" || true)" ]; then
+  bash "$APP_DIR/deploy/email-setup.sh" --no-restart || warn "Email setup didn't finish. Run it later: sudo bash $APP_DIR/deploy/email-setup.sh"
+fi
 
 say "Installing dependencies and building (this takes a minute or two)"
 cd "$APP_DIR"
@@ -179,3 +189,7 @@ echo "Logs:     sudo -u $APP_USER pm2 logs maddux"
 echo "Restart:  sudo -u $APP_USER pm2 restart maddux --update-env"
 echo "Update:   sudo bash $APP_DIR/deploy/setup.sh"
 echo "Edit link for a saved proposal:  sudo bash $APP_DIR/deploy/edit-link.sh <proposal-id>"
+echo "Email settings (Resend):          sudo bash $APP_DIR/deploy/email-setup.sh"
+}
+
+main "$@"

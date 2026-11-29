@@ -12,7 +12,7 @@ import { DEMO_INTAKE } from "@/lib/sample";
 import { type BusinessProfile, type GenerateEvent, type IntakeInput, LIMITS, SECTION_KEYS, SECTION_LABELS, type SectionKey } from "@/lib/types";
 import { forgetWorkspace, savedWorkspace, startWorkspace } from "@/lib/workspace-link";
 
-const EMPTY: IntakeInput = { clientName: "", companyName: "", industry: "", budget: "", timeline: "", notes: "" };
+const EMPTY: IntakeInput = { clientName: "", clientEmail: "", companyName: "", industry: "", budget: "", timeline: "", notes: "" };
 
 const STEPS = ["Analyzing requirements", "Building scope", "Estimating timeline", "Writing proposal", "Scoring"];
 
@@ -59,6 +59,8 @@ export function NewProposal() {
     e.preventDefault();
     setError(null);
     if (!form.clientName.trim() && !form.companyName.trim()) return setError("Add a client name or a company name.");
+    if (!form.clientEmail.trim()) return setError("Add your client's email address. Approve and send emails the proposal there.");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.clientEmail.trim())) return setError("That client email address doesn't look right.");
     if (form.notes.trim().length < LIMITS.notesMin)
       return setError("Add a few more details to the discovery notes so Maddux has something to work with.");
 
@@ -143,7 +145,8 @@ export function NewProposal() {
         <button
           type="button"
           onClick={() => {
-            setForm(DEMO_INTAKE);
+            // Keep an email the owner already typed: the demo data leaves it blank on purpose.
+            setForm((f) => ({ ...DEMO_INTAKE, clientEmail: f.clientEmail }));
             setError(null);
           }}
           className="shrink-0 text-sm font-medium text-brand-600 underline-offset-4 hover:underline"
@@ -158,6 +161,17 @@ export function NewProposal() {
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Client name" placeholder="Lena Ortiz" value={form.clientName} onChange={set("clientName")} />
           <Field label="Company" placeholder="Orange Moon Spa" value={form.companyName} onChange={set("companyName")} />
+          <div className="sm:col-span-2">
+            <Field
+              label="Client email"
+              type="email"
+              required
+              placeholder="lena@example.com"
+              value={form.clientEmail}
+              onChange={set("clientEmail")}
+              hint="Approve and send emails the proposal here. Nothing is sent until you approve it."
+            />
+          </div>
           <Field label="Industry" placeholder="Day spa" value={form.industry} onChange={set("industry")} />
           <Field label="Budget" placeholder="$5,000" value={form.budget} onChange={set("budget")} />
           <div className="sm:col-span-2">
@@ -260,20 +274,28 @@ function WorkspaceNote({ workspace }: { workspace: { token: string; profile: Bus
 
 function Field({
   label,
+  hint,
   ...props
-}: { label: string } & React.InputHTMLAttributes<HTMLInputElement>) {
+}: { label: string; hint?: string } & React.InputHTMLAttributes<HTMLInputElement>) {
   const id = label.toLowerCase().replace(/\s+/g, "-");
   return (
     <div>
       <label htmlFor={id} className="block text-sm font-medium text-slate-700">
         {label}
+        {props.required && <span className="text-red-500"> *</span>}
       </label>
       <input
         id={id}
         maxLength={LIMITS.fieldMax}
+        aria-describedby={hint ? `${id}-hint` : undefined}
         className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-[15px] outline-none transition focus:border-brand-500 focus:ring-4 focus:ring-brand-100"
         {...props}
       />
+      {hint && (
+        <p id={`${id}-hint`} className="mt-1 text-xs text-slate-500">
+          {hint}
+        </p>
+      )}
     </div>
   );
 }

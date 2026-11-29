@@ -3,6 +3,8 @@ import { EMPTY_TRACKING, type Insights, type IntakeInput, type Proposal, type Se
 /** The Orange Moon Spa scenario used by "Fill demo data". */
 export const DEMO_INTAKE: IntakeInput = {
   clientName: "Lena Ortiz",
+  // Left blank on purpose: Approve and send emails this address, so type one you own when demoing.
+  clientEmail: "",
   companyName: "Orange Moon Spa",
   industry: "Health & wellness / day spa",
   budget: "$5,000",
@@ -141,4 +143,5 @@ export const SAMPLE_PROPOSAL: Proposal = {
   tracking: EMPTY_TRACKING,
   brand: null,
   inWorkspace: false,
+  feedback: [],
 };

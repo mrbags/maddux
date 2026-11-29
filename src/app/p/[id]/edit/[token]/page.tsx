@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Workspace } from "@/components/Workspace";
-import { canEdit, getProposal } from "@/lib/db";
+import { canEdit, getProposal, workspaceOfProposal } from "@/lib/db";
+import { isEmailConfigured } from "@/lib/email";
 
 export const dynamic = "force-dynamic";
 
@@ -22,5 +23,7 @@ export default async function EditProposalPage(props: PageProps<"/p/[id]/edit/[t
   if (!canEdit(id, token)) notFound();
   const proposal = getProposal(id);
   if (!proposal) notFound();
-  return <Workspace proposal={proposal} mode="edit" editToken={token} />;
+  const ws = workspaceOfProposal(id);
+  const emailSetup = { configured: isEmailConfigured(), ownerEmail: ws?.profile.email || null };
+  return <Workspace proposal={proposal} mode="edit" editToken={token} emailSetup={emailSetup} />;
 }

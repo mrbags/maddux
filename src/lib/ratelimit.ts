@@ -21,7 +21,7 @@ export function clientIp(req: Request): string {
 export type LimitResult = { ok: true; visitor: string } | { ok: false; status: number; error: string };
 
 /** New proposals have their own hourly limit; edits on a saved proposal (re-score, fix, rewrite) share a bigger one. */
-const EDIT_KINDS: readonly GenerationKind[] = ["score", "fix", "rewrite"];
+const EDIT_KINDS: readonly GenerationKind[] = ["score", "fix", "rewrite", "reply"];
 
 /**
  * Check the per-visitor hourly limit and the site-wide daily cap,
@@ -29,6 +29,7 @@ const EDIT_KINDS: readonly GenerationKind[] = ["score", "fix", "rewrite"];
  */
 export function checkAndRecord(req: Request, kind: GenerationKind): LimitResult {
   if (kind === "workspace") return checkWorkspace(req);
+  if (kind === "feedback") return checkFeedback(req);
   const isEdit = EDIT_KINDS.includes(kind);
   const perHour = isEdit ? num(process.env.MADDUX_EDIT_RATE_PER_HOUR, 20) : num(process.env.MADDUX_RATE_PER_HOUR, 5);
   const dailyCap = num(process.env.MADDUX_DAILY_CAP, 200);
@@ -62,5 +63,15 @@ function checkWorkspace(req: Request): LimitResult {
     return { ok: false, status: 429, error: "You've made a lot of workspaces this hour. Try again a little later." };
   }
   recordGeneration(visitor, "workspace");
+  return { ok: true, visitor };
+}
+
+/** Change requests from client links don't use the AI; a few an hour per visitor is plenty. */
+function checkFeedback(req: Request): LimitResult {
+  const visitor = visitorKey(clientIp(req));
+  if (countForVisitorSince(visitor, Date.now() - HOUR, ["feedback"]) >= 5) {
+    return { ok: false, status: 429, error: "You've sent several requests this hour. Please reply by email instead, or try again later." };
+  }
+  recordGeneration(visitor, "feedback");
   return { ok: true, visitor };
 }
