@@ -30,6 +30,12 @@ if (!token) {
 }
 
 const site = (process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000").replace(/\/$/, "");
-console.log(`${row.title}`);
-console.log(`Client link (view only): ${site}/p/${id}`);
-console.log(`Edit link (keep private): ${site}/p/${id}/edit/${token}`);
+console.log("");
+console.log(`  ${row.title}`);
+console.log("");
+console.log("  Open this link to edit (Fix it, Rewrite, Share). Keep it private:");
+console.log(`  ${site}/p/${id}/edit/${token}`);
+console.log("");
+console.log("  View-only link for your client (no editing, no score or objections):");
+console.log(`  ${site}/p/${id}`);
+console.log("");
