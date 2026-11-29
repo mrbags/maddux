@@ -1,4 +1,5 @@
 import {
+  type BusinessProfile,
   type FixKind,
   type Insights,
   type IntakeInput,
@@ -6,6 +7,7 @@ import {
   type Sections,
   LIMITS,
   REWRITE_STYLES,
+  type Service,
   type RewriteStyle,
   SECTION_KEYS,
   type SectionKey,
@@ -182,4 +184,101 @@ export function parseRewrite(value: unknown): string | null {
   if (typeof c !== "string") return null;
   const content = c.trim();
   return content.length >= 10 && content.length <= LIMITS.sectionMax ? content : null;
+}
+
+// ---------- workspaces, profiles and client actions ----------
+
+/** An https URL, or "" if it isn't one. A bare domain gets https:// added. */
+export function cleanWebsite(v: unknown): string {
+  const raw = str(v, LIMITS.logoUrlMax);
+  if (!raw) return "";
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(raw) ? raw : `https://${raw}`);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return "";
+    if (!url.hostname.includes(".")) return "";
+    return url.toString();
+  } catch {
+    return "";
+  }
+}
+
+const LOGO_DATA = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/;
+
+/** A logo is a small png, jpeg or webp data URL (resized in the browser), or an https image URL. */
+export function cleanLogo(v: unknown): { ok: true; logo: string } | { ok: false; error: string } {
+  if (typeof v !== "string" || !v.trim()) return { ok: true, logo: "" };
+  const s = v.trim();
+  if (s.startsWith("data:")) {
+    if (s.length > LIMITS.logoDataMax) return { ok: false, error: "That logo is too big. Try a smaller image." };
+    if (!LOGO_DATA.test(s)) return { ok: false, error: "Use a PNG, JPEG or WebP image for the logo." };
+    return { ok: true, logo: s };
+  }
+  if (s.length > LIMITS.logoUrlMax) return { ok: false, error: "That logo link is too long." };
+  try {
+    const url = new URL(s);
+    if (url.protocol !== "https:") return { ok: false, error: "A logo link has to start with https://" };
+    return { ok: true, logo: url.toString() };
+  } catch {
+    return { ok: false, error: "That logo link doesn't look right." };
+  }
+}
+
+function cleanServices(v: unknown): Service[] {
+  if (!Array.isArray(v)) return [];
+  return v
+    .map((x) => {
+      const o = (x ?? {}) as Record<string, unknown>;
+      return {
+        name: str(o.name, LIMITS.profileFieldMax),
+        rate: str(o.rate, LIMITS.profileFieldMax),
+        note: str(o.note, LIMITS.serviceNoteMax),
+      };
+    })
+    .filter((s) => s.name)
+    .slice(0, LIMITS.servicesMax);
+}
+
+/** Check a business profile sent from the dashboard. */
+export function parseProfileInput(body: unknown): { ok: true; profile: BusinessProfile } | { ok: false; error: string } {
+  if (!body || typeof body !== "object") return { ok: false, error: "Invalid request." };
+  const b = body as Record<string, unknown>;
+  const logo = cleanLogo(b.logo);
+  if (!logo.ok) return logo;
+  const email = str(b.email, LIMITS.profileFieldMax);
+  if (email && !/^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(email)) return { ok: false, error: "That email address doesn't look right." };
+  const websiteRaw = str(b.website, LIMITS.logoUrlMax);
+  const website = cleanWebsite(websiteRaw);
+  if (websiteRaw && !website) return { ok: false, error: "That website address doesn't look right." };
+  const pricingNotes = typeof b.pricingNotes === "string" ? b.pricingNotes.trim() : "";
+  if (pricingNotes.length > LIMITS.pricingNotesMax) {
+    return { ok: false, error: `Keep pricing notes under ${LIMITS.pricingNotesMax.toLocaleString()} characters.` };
+  }
+  return {
+    ok: true,
+    profile: {
+      businessName: str(b.businessName, LIMITS.profileFieldMax),
+      tagline: str(b.tagline, LIMITS.profileFieldMax),
+      email,
+      website,
+      logo: logo.logo,
+      services: cleanServices(b.services),
+      pricingNotes,
+    },
+  };
+}
+
+/** The name a client types to accept. */
+export function parseAcceptName(body: unknown): string | null {
+  if (!body || typeof body !== "object") return null;
+  const raw = (body as Record<string, unknown>).name;
+  if (typeof raw !== "string") return null;
+  const name = raw.replace(/\s+/g, " ").trim();
+  return name.length >= 2 && name.length <= LIMITS.acceptNameMax ? name : null;
+}
+
+/** Read a proposal id and edit token from a pasted edit link (or just its path). */
+export function parseEditLink(v: unknown): { id: string; token: string } | null {
+  if (typeof v !== "string") return null;
+  const m = v.trim().match(/\/p\/([a-z0-9]{6,20})\/edit\/([a-z0-9]{6,40})\/?(?:[?#].*)?$/);
+  return m ? { id: m[1], token: m[2] } : null;
 }

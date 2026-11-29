@@ -1,7 +1,7 @@
 import { AIUnavailable, generateInsights, generateProposalOnce, isAIConfigured, isMockMode, safeJson, streamProposal } from "@/lib/ai";
-import { createProposal, saveInsights } from "@/lib/db";
+import { createProposal, saveInsights, workspaceByToken } from "@/lib/db";
 import { checkAndRecord } from "@/lib/ratelimit";
-import { describe, ndjson as ndjsonStream } from "@/lib/ndjson";
+import { describe, ndjson as ndjsonStream, workspaceTokenOf } from "@/lib/ndjson";
 import type { GenerateEvent } from "@/lib/types";
 import { parseInsights, parseIntake, parseSections } from "@/lib/validate";
 
@@ -18,6 +18,9 @@ export async function POST(req: Request) {
   const parsed = parseIntake(body);
   if (!parsed.ok) return Response.json({ error: parsed.error }, { status: 400 });
   const input = parsed.input;
+  // A proposal made from a browser that has a workspace goes into it, and uses its business profile.
+  const workspace = workspaceByToken(workspaceTokenOf(req));
+  const profile = workspace?.profile ?? null;
 
   // With no key and no mock mode, skip straight to the sample so the demo never dead-ends.
   if (!isAIConfigured() && !isMockMode()) {
@@ -30,7 +33,7 @@ export async function POST(req: Request) {
   return ndjson(async (send) => {
     let result: ReturnType<typeof parseSections> = null;
     try {
-      const gen = streamProposal(input);
+      const gen = streamProposal(input, profile);
       let step = await gen.next();
       while (!step.done) {
         send({ type: "delta", text: step.value });
@@ -40,7 +43,7 @@ export async function POST(req: Request) {
       if (!result) {
         // One automatic retry on bad output.
         send({ type: "retry" });
-        const text = await generateProposalOnce(input);
+        const text = await generateProposalOnce(input, profile);
         send({ type: "delta", text });
         result = parseSections(safeJson(text));
       }
@@ -55,14 +58,20 @@ export async function POST(req: Request) {
       return;
     }
 
-    const { id, editToken } = createProposal(input, result.title, result.sections, isMockMode() ? "mock" : "ai");
+    const { id, editToken } = createProposal(
+      input,
+      result.title,
+      result.sections,
+      isMockMode() ? "mock" : "ai",
+      workspace?.id ?? null,
+    );
     send({ type: "saved", id, editToken });
 
     // Second call: score and objections, judged on the finished text.
     send({ type: "scoring" });
     let insights = null;
     try {
-      insights = parseInsights(safeJson(await generateInsights(input, result.title, result.sections)));
+      insights = parseInsights(safeJson(await generateInsights(input, result.title, result.sections, { profile })));
       if (insights) saveInsights(id, insights);
     } catch (err) {
       console.error("[maddux] insights failed:", describe(err));

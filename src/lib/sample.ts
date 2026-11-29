@@ -1,4 +1,4 @@
-import type { Insights, IntakeInput, Proposal, Sections } from "./types";
+import { EMPTY_TRACKING, type Insights, type IntakeInput, type Proposal, type Sections } from "./types";
 
 /** The Orange Moon Spa scenario used by "Fill demo data". */
 export const DEMO_INTAKE: IntakeInput = {
@@ -138,4 +138,7 @@ export const SAMPLE_PROPOSAL: Proposal = {
   sections: SAMPLE_SECTIONS,
   insights: SAMPLE_INSIGHTS,
   source: "sample",
+  tracking: EMPTY_TRACKING,
+  brand: null,
+  inWorkspace: false,
 };

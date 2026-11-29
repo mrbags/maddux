@@ -53,3 +53,8 @@ export function ndjson<E extends { type: string }>(
 export function editTokenOf(req: Request): string | null {
   return req.headers.get("x-edit-token");
 }
+
+/** The workspace's secret token, sent by the browser in a header for the same reason. */
+export function workspaceTokenOf(req: Request): string | null {
+  return req.headers.get("x-workspace-token");
+}

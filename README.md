@@ -2,7 +2,7 @@
 
 **Proposals with pinpoint control.**
 
-Maddux turns messy discovery-call notes into a polished, client-ready proposal in under a minute. Then it scores its own draft and predicts the three objections your client is most likely to raise, with a suggested response for each.
+Maddux turns messy discovery-call notes into a polished, client-ready proposal in under a minute. Then it scores its own draft and predicts the three objections your client is most likely to raise, with a suggested response for each. Save your business profile once and every proposal is priced from your own rates and carries your brand. Your client accepts with one click, and a private dashboard shows every deal moving from Sent to Viewed to Accepted.
 
 Named for Greg Maddux, the pitcher famous for putting the ball exactly where he wanted it.
 
@@ -16,15 +16,26 @@ Live: https://maddux.phineas.cloud
 - **Fix it for me:** every weakness, recommendation and predicted objection has a **Fix it** button. Claude rewrites only the sections needed to handle it, saves them, re-scores the proposal, and the score animates to its new value with the change shown (for example "+7 from 84"). Changed sections are highlighted.
 - **Rewrite one section:** each section has a Rewrite menu (Shorter, More formal, More persuasive, or your own instruction). The new text streams into that section only, saves, and can be undone.
 - **Workspace:** every section is also editable by hand and saves automatically. Re-score after your edits.
+- **Business profile:** save your business name, logo, tagline, contact details, services with rates, and pricing notes (deposits, minimums, terms) once. Every new proposal, Fix it and Rewrite is priced from your services and rates, and the client view and PDF carry your logo and name as a letterhead.
+- **Client accept and tracking:** the client link ends with an Accept box. The client types their name and accepts, and the date is recorded. Each proposal moves Draft → Sent (you copied the client link) → Viewed (the client opened it) → Accepted. The editor shows where it stands and updates live, with who accepted and when. The client's typed name is only ever shown to you, never on the client page or the public API.
+- **Dashboard:** one private page per workspace lists every proposal with its status, score, value (the recommended pricing tier, or the budget) and dates, plus your open pipeline, what you've won, what's waiting on the client and your win rate. With no accounts, the workspace link (`/w/<token>`) is the login: bookmark it to get back from any device.
 - **Client link and edit link:** each proposal has a view-only client link (`/p/<id>`) and a private edit link (`/p/<id>/edit/<token>`). The client link shows the proposal only: no editing, no score, no objections, no discovery notes. Share offers both. No accounts: the edit link is the key, so keep it private. The browser that made a proposal remembers its edit link and shows "Open editor" on the client link.
 - **Export:** copy the whole proposal or download a PDF (print-styled page).
 - **Never dead-ends:** if the AI can't be reached, Maddux shows a bundled sample proposal instead of an error.
+
+### Workspaces without accounts
+
+- **Start one:** "Set up your workspace" on the landing page, or "Set up my profile" on the new-proposal form. You land on the profile step with a reminder to bookmark the link.
+- **This browser remembers it:** new proposals made here go into the workspace automatically, and the landing page shows "My proposals".
+- **Older proposals:** open one's edit link and press "Track in my dashboard", or paste its edit link under "Add it with its edit link" on the dashboard. Holding the edit link proves it's yours. If you don't have a workspace yet, "Track in my dashboard" makes one.
+- **Lost the link?** `sudo bash /opt/maddux/deploy/edit-link.sh <proposal-id>` prints the workspace link for any proposal in it.
+- **Views:** a view counts when the client page opens in a browser that doesn't hold the edit link, once per browser session. Link previews (Slack, iMessage) don't run scripts, so they don't count. To see a view yourself, open the client link in a private window or on your phone.
 
 ## Stack
 
 - Next.js 16 (App Router, TypeScript) and Tailwind CSS 4
 - Anthropic TypeScript SDK, called only from the server (default model `claude-sonnet-5-5`, structured JSON outputs)
-- SQLite via better-sqlite3 for saved proposals and rate limiting
+- SQLite via better-sqlite3 for saved proposals, workspaces, tracking and rate limiting
 - pm2 + nginx + Let's Encrypt on an Ubuntu 24.04 VPS
 
 ## Run it locally
@@ -115,7 +126,7 @@ Push to `main`, then on the server:
 sudo bash /opt/maddux/deploy/setup.sh
 ```
 
-It pulls the latest code, rebuilds and reloads. Your env file and database are kept, and the app updates the database's tables itself on start (for example, adding edit links to older proposals).
+It pulls the latest code, rebuilds and reloads. Your env file and database are kept, and the app updates the database's tables itself on start (for example, adding edit links to older proposals, and the workspace and tracking columns in v1.2). The changes only add tables and columns, so existing proposals and links keep working.
 
 ### Getting the edit link for an older proposal
 
@@ -141,6 +152,7 @@ sudo bash /opt/maddux/deploy/edit-link.sh <proposal-id>     # the part after /p/
 - **Fix it** sends the proposal, the notes and the one reviewer point to Claude, which returns only the sections it changed (1 to 3) as structured JSON. The re-score that follows is told the previous score as a calibration anchor and which point was just addressed, so the number moves for the right reason rather than from run-to-run noise.
 - **Rewrite** streams a single section back as JSON; the server reads the text out of the partial JSON and streams just the prose to the page.
 - Edits that change a proposal need the edit token, sent in an `x-edit-token` header. The client page never receives the notes, score or objections.
+- When a proposal is in a workspace with a profile, every prompt gets a `<business_profile>` block with the services, rates and pricing notes. The proposal prompt prices tiers from those rates while still fitting the client's budget (a smaller scope at budget rather than a lower rate), and the reviewer judges pricing against them. In mock mode, the bundled sample's pricing is rebuilt from your services so you can see the effect for free.
 
 ## Project structure
 
@@ -150,15 +162,19 @@ src/app/              pages and API routes
   new/                intake + generating screen
   p/[id]/             view-only client link
   p/[id]/edit/[token] the owner's private editor
+  w/[token]           private workspace: dashboard and business profile
   sample/             bundled sample proposal
   api/generate        streams a new proposal (NDJSON)
   api/proposals/[id]  read and autosave edits; /score re-scores;
-                      /fix fixes one point and re-scores; /rewrite rewrites one section
+                      /fix fixes one point and re-scores; /rewrite rewrites one section;
+                      /status (owner) marks sent or resets; /view and /accept (client)
+  api/workspaces      makes a workspace; /me reads it and saves the profile; /me/claim adds a proposal
   api/health          deploy check
-src/components/       Workspace, InsightsPanel, NewProposal, Markdown, ScoreRing
-src/lib/              ai, db, rate limiting, validation, sample data
+src/components/       Workspace (editor and client view), Dashboard, ProfileForm, Tracking,
+                      BrandBlock, InsightsPanel, NewProposal, Markdown, ScoreRing
+src/lib/              ai, db, rate limiting, validation, proposal value, sample data
 deploy/setup.sh       one-shot VPS setup (safe to re-run)
-deploy/edit-link.sh   prints a saved proposal's private edit link
+deploy/edit-link.sh   prints a saved proposal's private edit link (and its workspace link)
 ```
 
 ## License

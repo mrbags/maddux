@@ -39,3 +39,14 @@ console.log("");
 console.log("  View-only link for your client (no editing, no score or objections):");
 console.log(`  ${site}/p/${id}`);
 console.log("");
+
+// If the proposal is in a workspace, print the workspace (dashboard) link too.
+const hasWorkspaces = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'workspaces'").get();
+if (hasWorkspaces && cols.some((c) => c.name === "workspace_id")) {
+  const ws = db.prepare("SELECT w.token FROM proposals p JOIN workspaces w ON w.id = p.workspace_id WHERE p.id = ?").get(id);
+  if (ws) {
+    console.log("  Your workspace (dashboard) link. It works like a login, so keep it private:");
+    console.log(`  ${site}/w/${ws.token}`);
+    console.log("");
+  }
+}

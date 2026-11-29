@@ -1,12 +1,16 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { BrandLogo } from "./BrandBlock";
 import { Markdown } from "./Markdown";
+import { brandPreview } from "@/lib/brand";
 import { rememberEditLink } from "@/lib/edit-links";
 import { readPartialStrings } from "@/lib/partial";
 import { DEMO_INTAKE } from "@/lib/sample";
-import { type GenerateEvent, type IntakeInput, LIMITS, SECTION_KEYS, SECTION_LABELS, type SectionKey } from "@/lib/types";
+import { type BusinessProfile, type GenerateEvent, type IntakeInput, LIMITS, SECTION_KEYS, SECTION_LABELS, type SectionKey } from "@/lib/types";
+import { forgetWorkspace, savedWorkspace, startWorkspace } from "@/lib/workspace-link";
 
 const EMPTY: IntakeInput = { clientName: "", companyName: "", industry: "", budget: "", timeline: "", notes: "" };
 
@@ -20,6 +24,33 @@ export function NewProposal() {
   const [raw, setRaw] = useState("");
   const [scoring, setScoring] = useState(false);
   const [startedAt, setStartedAt] = useState(0);
+  // The workspace this browser uses, if any: new proposals go into it and are priced from its profile.
+  const [workspace, setWorkspace] = useState<{ token: string; profile: BusinessProfile } | null>(null);
+  const [checkedWorkspace, setCheckedWorkspace] = useState(false);
+
+  useEffect(() => {
+    const token = savedWorkspace();
+    let cancelled = false;
+    (async () => {
+      if (token) {
+        try {
+          const res = await fetch("/api/workspaces/me", { headers: { "x-workspace-token": token } });
+          if (res.ok) {
+            const data = await res.json();
+            if (!cancelled) setWorkspace({ token, profile: data.profile });
+          } else if (res.status === 404) {
+            forgetWorkspace();
+          }
+        } catch {
+          /* carry on without it */
+        }
+      }
+      if (!cancelled) setCheckedWorkspace(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const set = (k: keyof IntakeInput) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setForm((f) => ({ ...f, [k]: e.target.value }));
@@ -41,7 +72,7 @@ export function NewProposal() {
     try {
       const res = await fetch("/api/generate", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(workspace ? { "x-workspace-token": workspace.token } : {}) },
         body: JSON.stringify(form),
       });
       if (!res.ok || !res.body) {
@@ -121,6 +152,8 @@ export function NewProposal() {
         </button>
       </div>
 
+      {checkedWorkspace && <WorkspaceNote workspace={workspace} />}
+
       <div className="mt-6 space-y-5 rounded-2xl border border-slate-100 bg-white p-5 shadow-sm sm:p-6">
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Client name" placeholder="Lena Ortiz" value={form.clientName} onChange={set("clientName")} />
@@ -165,6 +198,63 @@ export function NewProposal() {
         <p className="text-center text-xs text-slate-500">Takes about 30 seconds. Your proposal is saved with its own link.</p>
       </div>
     </form>
+  );
+}
+
+/** Says whose profile this proposal will use, or offers to set one up first. */
+function WorkspaceNote({ workspace }: { workspace: { token: string; profile: BusinessProfile } | null }) {
+  const router = useRouter();
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (!workspace) {
+    return (
+      <div className="mt-5 flex flex-col gap-2 rounded-2xl border border-brand-100 bg-brand-50 px-4 py-3 text-sm text-brand-900 sm:flex-row sm:items-center sm:justify-between">
+        <p>
+          <span className="font-semibold">Want pricing that matches your rates?</span> Save your business profile once and every proposal
+          uses it, with your logo on the client view.
+        </p>
+        <button
+          type="button"
+          disabled={starting}
+          onClick={async () => {
+            setStarting(true);
+            setError(null);
+            try {
+              const token = await startWorkspace();
+              router.push(`/w/${token}?welcome=1`);
+            } catch (err) {
+              setStarting(false);
+              setError(err instanceof Error ? err.message : "Couldn't set that up just now.");
+            }
+          }}
+          className="shrink-0 font-semibold text-brand-700 hover:underline disabled:opacity-60"
+        >
+          {starting ? "Setting up…" : "Set up my profile →"}
+        </button>
+        {error && <p className="text-red-600">{error}</p>}
+      </div>
+    );
+  }
+
+  const { profile } = workspace;
+  const brand = brandPreview(profile);
+  const priced = profile.services.length;
+  return (
+    <div className="mt-5 flex items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-white px-4 py-3 text-sm shadow-sm">
+      <div className="flex min-w-0 items-center gap-3">
+        {brand && <BrandLogo brand={brand} size={32} />}
+        <p className="min-w-0 text-slate-600">
+          <span className="font-semibold text-slate-900">{profile.businessName || "Your workspace"}</span>
+          {priced
+            ? ` · priced from your ${priced} service${priced === 1 ? "" : "s"}`
+            : " · add your services and rates so pricing matches how you charge"}
+        </p>
+      </div>
+      <Link href={`/w/${workspace.token}`} className="shrink-0 font-semibold text-brand-700 hover:underline">
+        {priced ? "Dashboard" : "Add rates"}
+      </Link>
+    </div>
   );
 }
 

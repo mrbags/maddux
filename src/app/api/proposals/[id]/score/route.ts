@@ -1,5 +1,5 @@
 import { generateInsights, isAIConfigured, isMockMode, safeJson } from "@/lib/ai";
-import { canEdit, getProposal, saveInsights } from "@/lib/db";
+import { canEdit, getProposal, profileForProposal, saveInsights } from "@/lib/db";
 import { editTokenOf } from "@/lib/ndjson";
 import { checkAndRecord } from "@/lib/ratelimit";
 import { parseInsights } from "@/lib/validate";
@@ -22,7 +22,7 @@ export async function POST(req: Request, ctx: RouteContext<"/api/proposals/[id]/
   try {
     const previousScore = proposal.insights?.score;
     const insights = parseInsights(
-      safeJson(await generateInsights(proposal.intake, proposal.title, proposal.sections, { previousScore })),
+      safeJson(await generateInsights(proposal.intake, proposal.title, proposal.sections, { previousScore, profile: profileForProposal(id) })),
     );
     if (!insights) return Response.json({ error: "Scoring didn't work this time. Try again." }, { status: 502 });
     saveInsights(id, insights);

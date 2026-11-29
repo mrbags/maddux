@@ -28,6 +28,7 @@ const EDIT_KINDS: readonly GenerationKind[] = ["score", "fix", "rewrite"];
  * and record the generation if it is allowed.
  */
 export function checkAndRecord(req: Request, kind: GenerationKind): LimitResult {
+  if (kind === "workspace") return checkWorkspace(req);
   const isEdit = EDIT_KINDS.includes(kind);
   const perHour = isEdit ? num(process.env.MADDUX_EDIT_RATE_PER_HOUR, 20) : num(process.env.MADDUX_RATE_PER_HOUR, 5);
   const dailyCap = num(process.env.MADDUX_DAILY_CAP, 200);
@@ -51,5 +52,15 @@ export function checkAndRecord(req: Request, kind: GenerationKind): LimitResult 
     };
   }
   recordGeneration(visitor, kind);
+  return { ok: true, visitor };
+}
+
+/** Making a workspace doesn't use the AI, but keep it to a sensible number per visitor. */
+function checkWorkspace(req: Request): LimitResult {
+  const visitor = visitorKey(clientIp(req));
+  if (countForVisitorSince(visitor, Date.now() - HOUR, ["workspace"]) >= 10) {
+    return { ok: false, status: 429, error: "You've made a lot of workspaces this hour. Try again a little later." };
+  }
+  recordGeneration(visitor, "workspace");
   return { ok: true, visitor };
 }

@@ -1,5 +1,5 @@
 import { AIUnavailable, generateFix, generateInsights, isAIConfigured, isMockMode, safeJson } from "@/lib/ai";
-import { canEdit, getProposal, saveInsights, updateProposal } from "@/lib/db";
+import { canEdit, getProposal, profileForProposal, saveInsights, updateProposal } from "@/lib/db";
 import { describe, editTokenOf, ndjson } from "@/lib/ndjson";
 import { checkAndRecord } from "@/lib/ratelimit";
 import type { FixEvent } from "@/lib/types";
@@ -39,12 +39,13 @@ export async function POST(req: Request, ctx: RouteContext<"/api/proposals/[id]/
   const limit = checkAndRecord(req, "fix");
   if (!limit.ok) return Response.json({ error: limit.error }, { status: limit.status });
 
+  const profile = profileForProposal(id);
   return ndjson<FixEvent>(
     async (send) => {
       send({ type: "fixing" });
       let fix: ReturnType<typeof parseFix> = null;
       try {
-        fix = parseFix(safeJson(await generateFix(proposal.intake, proposal.title, proposal.sections, request.kind, detail)));
+        fix = parseFix(safeJson(await generateFix(proposal.intake, proposal.title, proposal.sections, request.kind, detail, profile)));
       } catch (err) {
         console.error("[maddux] fix failed:", describe(err));
         const message =
@@ -74,6 +75,7 @@ export async function POST(req: Request, ctx: RouteContext<"/api/proposals/[id]/
         next = parseInsights(
           safeJson(
             await generateInsights(updated.intake, updated.title, updated.sections, {
+              profile,
               previousScore: insights.score,
               revisedFor: issue,
             }),

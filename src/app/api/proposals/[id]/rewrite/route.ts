@@ -1,5 +1,5 @@
 import { AIUnavailable, isAIConfigured, isMockMode, rewriteInstruction, safeJson, streamRewrite } from "@/lib/ai";
-import { canEdit, getProposal, updateProposal } from "@/lib/db";
+import { canEdit, getProposal, profileForProposal, updateProposal } from "@/lib/db";
 import { describe, editTokenOf, ndjson } from "@/lib/ndjson";
 import { readPartialStrings } from "@/lib/partial";
 import { checkAndRecord } from "@/lib/ratelimit";
@@ -41,7 +41,7 @@ export async function POST(req: Request, ctx: RouteContext<"/api/proposals/[id]/
     async (send) => {
       let content: string | null = null;
       try {
-        const gen = streamRewrite(proposal.intake, proposal.title, proposal.sections, section, instruction, style);
+        const gen = streamRewrite(proposal.intake, proposal.title, proposal.sections, section, instruction, style, profileForProposal(id));
         let raw = "";
         let shown = 0;
         let step = await gen.next();

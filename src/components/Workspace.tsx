@@ -2,11 +2,14 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { BrandBlock, BrandLogo } from "./BrandBlock";
 import { type FixState, InsightsPanel, copyText } from "./InsightsPanel";
 import { Logo } from "./Logo";
 import { Markdown, toPlainText } from "./Markdown";
+import { AcceptCard, TrackingBar } from "./Tracking";
 import { rememberEditLink, savedEditToken } from "@/lib/edit-links";
 import { readNdjson } from "@/lib/read-ndjson";
+import { savedWorkspace, startWorkspace } from "@/lib/workspace-link";
 import {
   type FixEvent,
   type FixKind,
@@ -20,6 +23,7 @@ import {
   SECTION_LABELS,
   type SectionKey,
   type Sections,
+  type Tracking,
 } from "@/lib/types";
 
 type SaveState = "idle" | "saving" | "saved" | "error";
@@ -64,6 +68,10 @@ export function Workspace({
   const [shareOpen, setShareOpen] = useState(false);
   const [ownerToken, setOwnerToken] = useState<string | null>(null);
   const [showHint, setShowHint] = useState(false);
+  const [tracking, setTracking] = useState<Tracking>(proposal.tracking);
+  const [inWorkspace, setInWorkspace] = useState(proposal.inWorkspace);
+  const [workspaceToken, setWorkspaceToken] = useState<string | null>(null);
+  const [addingToDashboard, setAddingToDashboard] = useState(false);
 
   const busy = rescoring || fixing !== null || rewriting !== null;
   const authHeaders: Record<string, string> = editToken ? { "x-edit-token": editToken } : {};
@@ -77,7 +85,9 @@ export function Workspace({
   useEffect(() => {
     let token: string | null = null;
     let hint = false;
+    let ws: string | null = null;
     if (mode === "edit" && editToken) {
+      ws = savedWorkspace();
       rememberEditLink(proposal.id, editToken);
       try {
         hint = localStorage.getItem(HINT_KEY) !== "1";
@@ -86,13 +96,40 @@ export function Workspace({
       }
     } else if (mode === "client") {
       token = savedEditToken(proposal.id);
+      // Count the client's first open of the link in this browser session. The owner's own
+      // browser (which knows the edit link) doesn't count, and link previews don't run scripts.
+      if (!token) countView(proposal.id);
     }
     // Reading localStorage has to wait until after hydration.
     const t = setTimeout(() => {
       setOwnerToken(token);
       setShowHint(hint);
+      setWorkspaceToken(ws);
     }, 0);
     return () => clearTimeout(t);
+  }, [mode, editToken, proposal.id]);
+
+  // While the owner has the editor open, keep the client status fresh (for example, when the client accepts).
+  useEffect(() => {
+    if (mode !== "edit" || !editToken) return;
+    const refresh = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const res = await fetch(`/api/proposals/${proposal.id}/status`, { headers: { "x-edit-token": editToken } });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.tracking) setTracking(data.tracking);
+        if (typeof data.inWorkspace === "boolean") setInWorkspace(data.inWorkspace);
+      } catch {
+        /* try again next time */
+      }
+    };
+    const iv = setInterval(refresh, 10_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(iv);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, [mode, editToken, proposal.id]);
 
   const flush = useCallback(async () => {
@@ -341,6 +378,45 @@ export function Workspace({
     flash("Rewrite undone");
   }
 
+  async function setStatus(action: "sent" | "reset") {
+    if (!editToken) return;
+    try {
+      const res = await fetch(`/api/proposals/${proposal.id}/status`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-edit-token": editToken },
+        body: JSON.stringify({ action }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.tracking) setTracking(data.tracking);
+    } catch {
+      /* status is a nice-to-have; ignore failures */
+    }
+  }
+
+  async function addToDashboard() {
+    if (!editToken || addingToDashboard) return;
+    setAddingToDashboard(true);
+    try {
+      let ws = workspaceToken;
+      if (ws) {
+        const res = await fetch("/api/workspaces/me/claim", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-workspace-token": ws },
+          body: JSON.stringify({ id: proposal.id, editToken }),
+        });
+        if (!res.ok) ws = null; // The saved workspace is gone; make a new one below.
+      }
+      if (!ws) ws = await startWorkspace({ id: proposal.id, editToken });
+      setWorkspaceToken(ws);
+      setInWorkspace(true);
+      flash("Added to your dashboard");
+    } catch (err) {
+      flash(err instanceof Error ? err.message : "Couldn't add it just now", 3000);
+    } finally {
+      setAddingToDashboard(false);
+    }
+  }
+
   function dismissHint() {
     setShowHint(false);
     try {
@@ -358,7 +434,16 @@ export function Workspace({
       <header className="no-print sticky top-0 z-20 border-b border-slate-100 bg-white/90 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-            <Logo />
+            {mode === "client" && proposal.brand ? (
+              <span className="flex min-w-0 items-center gap-2">
+                <BrandLogo brand={proposal.brand} size={30} />
+                {proposal.brand.businessName && (
+                  <span className="hidden truncate font-semibold text-slate-900 sm:inline">{proposal.brand.businessName}</span>
+                )}
+              </span>
+            ) : (
+              <Logo />
+            )}
             {mode === "client" && (
               <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
                 <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -376,6 +461,14 @@ export function Workspace({
           </div>
           <div className="relative flex items-center gap-1.5 sm:gap-2">
             {editable && <SaveBadge state={save} />}
+            {editable && inWorkspace && workspaceToken && (
+              <Link
+                href={`/w/${workspaceToken}`}
+                className="hidden rounded-full px-3 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-brand-700 md:inline-flex"
+              >
+                Dashboard
+              </Link>
+            )}
             {mode === "client" && ownerToken && (
               <Link
                 href={`/p/${proposal.id}/edit/${ownerToken}`}
@@ -394,7 +487,16 @@ export function Workspace({
               expanded={editable ? shareOpen : undefined}
             />
             {editable && shareOpen && (
-              <SharePanel clientUrl={links().client} editUrl={links().edit} onClose={() => setShareOpen(false)} onCopied={(what) => flash(what)} />
+              <SharePanel
+                clientUrl={links().client}
+                editUrl={links().edit}
+                onClose={() => setShareOpen(false)}
+                onCopied={(what, copiedClientLink) => {
+                  flash(what);
+                  // Copying the client link is how it gets sent, so a draft becomes Sent.
+                  if (copiedClientLink && tracking.status === "draft") void setStatus("sent");
+                }}
+              />
             )}
           </div>
         </div>
@@ -429,6 +531,18 @@ export function Workspace({
         </div>
       )}
 
+      {editable && (
+        <TrackingBar
+          tracking={tracking}
+          inWorkspace={inWorkspace}
+          dashboardHref={inWorkspace && workspaceToken ? `/w/${workspaceToken}` : null}
+          adding={addingToDashboard}
+          onAddToDashboard={addToDashboard}
+          onMarkSent={() => setStatus("sent")}
+          onReset={() => setStatus("reset")}
+        />
+      )}
+
       {showInsights && (
         <div className="no-print mx-auto mt-4 w-full max-w-6xl px-4 sm:px-6 lg:hidden">
           <div className="grid grid-cols-2 rounded-full bg-slate-100 p-1 text-sm font-medium">
@@ -449,6 +563,7 @@ export function Workspace({
       >
         <article className={`${!showInsights || tab === "proposal" ? "block" : "hidden"} print-plain min-w-0 lg:block print:block`}>
           <div className="print-plain rounded-2xl border border-slate-100 bg-white p-5 shadow-sm sm:p-10">
+            {proposal.brand && <BrandBlock brand={proposal.brand} />}
             <div className="print-only mb-6 text-xs uppercase tracking-widest text-slate-400">Proposal</div>
             {readOnly ? (
               <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">{title}</h1>
@@ -488,6 +603,14 @@ export function Workspace({
             <p className="no-print mt-3 text-center text-xs text-slate-400">
               Click any section to edit, or use Rewrite for a quick AI pass. Changes save automatically.
             </p>
+          )}
+          {mode === "client" && proposal.source !== "sample" && (
+            <AcceptCard
+              proposalId={proposal.id}
+              acceptedAt={tracking.acceptedAt}
+              businessName={proposal.brand?.businessName || ""}
+              onAccepted={(acceptedAt) => setTracking((t) => ({ ...t, status: "accepted", acceptedAt }))}
+            />
           )}
           {mode === "client" && (
             <p className="no-print mt-4 text-center text-xs text-slate-400">
@@ -604,7 +727,7 @@ function SharePanel({
   clientUrl: string;
   editUrl: string | null;
   onClose: () => void;
-  onCopied: (msg: string) => void;
+  onCopied: (msg: string, copiedClientLink: boolean) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useDismiss(ref, onClose);
@@ -618,9 +741,12 @@ function SharePanel({
       <LinkRow
         title="Client link"
         badge="View only"
-        description="Send this to your client. They can read it, copy it and save a PDF, but can't edit it or see your score and objections."
+        description="Send this to your client. They can read it, save a PDF and accept it, but can't edit it or see your score and objections. Copying it marks the proposal as sent."
         url={clientUrl}
-        onCopy={async () => onCopied((await copyText(clientUrl)) ? "Client link copied" : "Couldn't copy link")}
+        onCopy={async () => {
+          const ok = await copyText(clientUrl);
+          onCopied(ok ? "Client link copied" : "Couldn't copy link", ok);
+        }}
         primary
       />
       {editUrl && (
@@ -629,7 +755,7 @@ function SharePanel({
           badge="Keep private"
           description="Anyone with this link can edit. Bookmark it to come back to your proposal."
           url={editUrl}
-          onCopy={async () => onCopied((await copyText(editUrl)) ? "Edit link copied" : "Couldn't copy link")}
+          onCopy={async () => onCopied((await copyText(editUrl)) ? "Edit link copied" : "Couldn't copy link", false)}
         />
       )}
     </div>
@@ -924,4 +1050,16 @@ function RewriteMenu({
 function autosize(el: HTMLTextAreaElement) {
   el.style.height = "auto";
   el.style.height = `${el.scrollHeight + 2}px`;
+}
+
+/** Tell the server the client opened the link, once per browser session. */
+function countView(id: string) {
+  const key = `maddux:viewed:${id}`;
+  try {
+    if (sessionStorage.getItem(key)) return;
+    sessionStorage.setItem(key, "1");
+  } catch {
+    /* storage unavailable: count it anyway */
+  }
+  void fetch(`/api/proposals/${id}/view`, { method: "POST", keepalive: true }).catch(() => {});
 }

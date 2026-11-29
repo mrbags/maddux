@@ -51,6 +51,48 @@ export interface IntakeInput {
 
 export type ProposalSource = "ai" | "mock" | "sample";
 
+/** Where a proposal stands with the client. */
+export const STATUSES = ["draft", "sent", "viewed", "accepted"] as const;
+export type ProposalStatus = (typeof STATUSES)[number];
+export const STATUS_LABELS: Record<ProposalStatus, string> = {
+  draft: "Draft",
+  sent: "Sent",
+  viewed: "Viewed",
+  accepted: "Accepted",
+};
+
+export interface Tracking {
+  status: ProposalStatus;
+  sentAt: number | null;
+  viewedAt: number | null;
+  viewCount: number;
+  acceptedAt: number | null;
+  /** The name the client typed when accepting. Owner only, never sent to the client view. */
+  acceptedName: string | null;
+}
+
+/** One service the business offers, with how it charges for it. */
+export interface Service {
+  name: string;
+  rate: string;
+  note: string;
+}
+
+/** The business behind the proposals: saved once in a workspace, used for every proposal. */
+export interface BusinessProfile {
+  businessName: string;
+  tagline: string;
+  email: string;
+  website: string;
+  /** A small image as a data URL (uploaded and resized in the browser) or an https URL. */
+  logo: string;
+  services: Service[];
+  pricingNotes: string;
+}
+
+/** The public part of a profile: what a client sees on the proposal and the PDF. */
+export type Brand = Pick<BusinessProfile, "businessName" | "tagline" | "email" | "website" | "logo">;
+
 export interface Proposal {
   id: string;
   createdAt: number;
@@ -60,7 +102,35 @@ export interface Proposal {
   sections: Sections;
   insights: Insights | null;
   source: ProposalSource;
+  tracking: Tracking;
+  /** The business's branding, when the proposal belongs to a workspace with a profile. */
+  brand: Brand | null;
+  /** Whether the proposal is in a workspace (owner view only; always false for the client). */
+  inWorkspace: boolean;
 }
+
+/** A row on the dashboard. */
+export interface ProposalSummary {
+  id: string;
+  editToken: string;
+  title: string;
+  clientName: string;
+  companyName: string;
+  createdAt: number;
+  updatedAt: number;
+  score: number | null;
+  value: { amount: number; label: string } | null;
+  tracking: Tracking;
+}
+
+export const EMPTY_TRACKING: Tracking = {
+  status: "draft",
+  sentAt: null,
+  viewedAt: null,
+  viewCount: 0,
+  acceptedAt: null,
+  acceptedName: null,
+};
 
 export const LIMITS = {
   notesMax: 8000,
@@ -69,6 +139,14 @@ export const LIMITS = {
   sectionMax: 20000,
   titleMax: 200,
   instructionMax: 300,
+  acceptNameMax: 80,
+  profileFieldMax: 120,
+  servicesMax: 12,
+  serviceNoteMax: 200,
+  pricingNotesMax: 1500,
+  /** Logo as a data URL, after resizing in the browser. */
+  logoDataMax: 200_000,
+  logoUrlMax: 500,
 };
 
 /** Quick rewrite styles offered on every section. "custom" takes the owner's own instruction. */
