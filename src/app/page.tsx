@@ -12,7 +12,7 @@ const features = [
   },
   {
     title: "A score before you send",
-    body: "A second pass critiques the finished draft: a 0 to 100 score with strengths, weak spots and specific fixes.",
+    body: "A second pass critiques the finished draft: a 0 to 100 score with strengths and weak spots. Tap Fix it on any of them and watch the score climb.",
     icon: (
       <>
         <circle cx="12" cy="12" r="9" />
@@ -33,7 +33,7 @@ const features = [
 const steps = [
   ["Paste your notes", "Client, budget, timeline and the messy notes from your discovery call."],
   ["Watch it pitch", "Nine sections stream in as Maddux writes, then it scores its own work."],
-  ["Edit, export, share", "Tweak any section inline, copy it, save a PDF, or send a link."],
+  ["Polish and send", "Fix weak spots in one tap, rewrite any section, then send your client a view-only link or a PDF."],
 ];
 
 export default function Home() {

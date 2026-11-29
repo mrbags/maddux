@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "./Markdown";
+import { rememberEditLink } from "@/lib/edit-links";
 import { readPartialStrings } from "@/lib/partial";
 import { DEMO_INTAKE } from "@/lib/sample";
 import { type GenerateEvent, type IntakeInput, LIMITS, SECTION_KEYS, SECTION_LABELS, type SectionKey } from "@/lib/types";
@@ -36,7 +37,7 @@ export function NewProposal() {
     setStartedAt(Date.now());
     window.scrollTo({ top: 0 });
 
-    let savedId: string | null = null;
+    let editUrl: string | null = null;
     try {
       const res = await fetch("/api/generate", {
         method: "POST",
@@ -68,27 +69,28 @@ export function NewProposal() {
               setRaw("");
               break;
             case "saved":
-              savedId = ev.id;
+              editUrl = `/p/${ev.id}/edit/${ev.editToken}`;
+              rememberEditLink(ev.id, ev.editToken);
               break;
             case "scoring":
               setScoring(true);
               break;
             case "done":
-              router.push(`/p/${ev.id}`);
+              router.push(editUrl ?? `/p/${ev.id}`);
               return;
             case "fallback":
               router.push("/sample?fallback=1");
               return;
             case "error":
-              if (savedId) {
-                router.push(`/p/${savedId}`);
+              if (editUrl) {
+                router.push(editUrl);
                 return;
               }
               throw new Error(ev.message);
           }
         }
       }
-      if (savedId) router.push(`/p/${savedId}`);
+      if (editUrl) router.push(editUrl);
       else throw new Error("The connection dropped before the proposal finished. Please try again.");
     } catch (err) {
       setPhase("form");

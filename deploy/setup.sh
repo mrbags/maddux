@@ -70,6 +70,7 @@ ANTHROPIC_API_KEY=$KEY
 MADDUX_MODEL=claude-sonnet-5-5
 MADDUX_EFFORT=low
 MADDUX_RATE_PER_HOUR=5
+MADDUX_EDIT_RATE_PER_HOUR=20
 MADDUX_DAILY_CAP=200
 MADDUX_DB_PATH=$DATA_DIR/maddux.db
 MADDUX_SALT=$SALT
@@ -177,3 +178,4 @@ say "Done. Visit https://$DOMAIN"
 echo "Logs:     sudo -u $APP_USER pm2 logs maddux"
 echo "Restart:  sudo -u $APP_USER pm2 restart maddux --update-env"
 echo "Update:   sudo bash $APP_DIR/deploy/setup.sh"
+echo "Edit link for a saved proposal:  sudo bash $APP_DIR/deploy/edit-link.sh <proposal-id>"

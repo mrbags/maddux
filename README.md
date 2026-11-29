@@ -13,8 +13,11 @@ Live: https://maddux.phineas.cloud
 - **Intake:** client, company, industry, budget, timeline, and up to 8,000 characters of discovery notes. A "Fill demo data" link loads the Orange Moon Spa scenario.
 - **Generate:** one Claude call writes a 9-section proposal (Executive Summary, Client Objectives, Project Overview, Scope of Work, Deliverables, Timeline, Pricing Recommendation, Assumptions, Next Steps) as structured JSON, streamed to the page as it's written.
 - **Score and objections:** a second Claude call reads the finished proposal and returns a 0 to 100 score, strengths, weaknesses, recommendations, and 3 likely objections with explanations and suggested responses.
-- **Workspace:** every section is editable inline and saves automatically. Re-score after your edits.
-- **Export and share:** copy the whole proposal, download a PDF (print-styled page), or share the proposal's own link (`/p/<id>`). No accounts: anyone with the link can view and edit.
+- **Fix it for me:** every weakness, recommendation and predicted objection has a **Fix it** button. Claude rewrites only the sections needed to handle it, saves them, re-scores the proposal, and the score animates to its new value with the change shown (for example "+7 from 84"). Changed sections are highlighted.
+- **Rewrite one section:** each section has a Rewrite menu (Shorter, More formal, More persuasive, or your own instruction). The new text streams into that section only, saves, and can be undone.
+- **Workspace:** every section is also editable by hand and saves automatically. Re-score after your edits.
+- **Client link and edit link:** each proposal has a view-only client link (`/p/<id>`) and a private edit link (`/p/<id>/edit/<token>`). The client link shows the proposal only: no editing, no score, no objections, no discovery notes. Share offers both. No accounts: the edit link is the key, so keep it private. The browser that made a proposal remembers its edit link and shows "Open editor" on the client link.
+- **Export:** copy the whole proposal or download a PDF (print-styled page).
 - **Never dead-ends:** if the AI can't be reached, Maddux shows a bundled sample proposal instead of an error.
 
 ## Stack
@@ -45,8 +48,9 @@ All settings are environment variables (see `.env.example`). The API key only ev
 | `ANTHROPIC_API_KEY` | (none) | Your Anthropic API key. Without it, generation falls back to the sample. |
 | `MADDUX_MODEL` | `claude-sonnet-5-5` | Claude model used for both calls. |
 | `MADDUX_EFFORT` | `low` | `low`, `medium` or `high`. Higher is slower and more thorough. |
-| `MADDUX_RATE_PER_HOUR` | `5` | Generations (and re-scores) per visitor per hour. |
-| `MADDUX_DAILY_CAP` | `200` | Total generations per day across the whole site. |
+| `MADDUX_RATE_PER_HOUR` | `5` | New proposals per visitor per hour. |
+| `MADDUX_EDIT_RATE_PER_HOUR` | `20` | AI edits (re-score, Fix it, Rewrite) per visitor per hour. A Fix it counts once, including its re-score. |
+| `MADDUX_DAILY_CAP` | `200` | Total AI actions per day across the whole site. |
 | `MADDUX_DB_PATH` | `./data/maddux.db` | Where the SQLite file lives. |
 | `MADDUX_SALT` | `maddux` | Random string used to hash visitor IPs for rate limiting. |
 | `NEXT_PUBLIC_SITE_URL` | `https://maddux.phineas.cloud` | Used for link previews. |
@@ -111,7 +115,15 @@ Push to `main`, then on the server:
 sudo bash /opt/maddux/deploy/setup.sh
 ```
 
-It pulls the latest code, rebuilds and reloads. Your env file and database are kept.
+It pulls the latest code, rebuilds and reloads. Your env file and database are kept, and the app updates the database's tables itself on start (for example, adding edit links to older proposals).
+
+### Getting the edit link for an older proposal
+
+Proposals saved before edit links existed (Nov 29) now open view-only at their old `/p/<id>` link. To get the private edit link for one:
+
+```bash
+sudo bash /opt/maddux/deploy/edit-link.sh <proposal-id>     # the part after /p/
+```
 
 ### Troubleshooting
 
@@ -126,6 +138,9 @@ It pulls the latest code, rebuilds and reloads. Your env file and database are k
 - Output is constrained with structured outputs and validated in `src/lib/validate.ts`. If validation fails, Maddux retries once automatically.
 - While the JSON streams, `src/lib/partial.ts` reads each section's text out of the incomplete JSON so the page shows real prose, not raw output.
 - The score and objections come from a second call on the finished text, so they judge what was actually written.
+- **Fix it** sends the proposal, the notes and the one reviewer point to Claude, which returns only the sections it changed (1 to 3) as structured JSON. The re-score that follows is told the previous score as a calibration anchor and which point was just addressed, so the number moves for the right reason rather than from run-to-run noise.
+- **Rewrite** streams a single section back as JSON; the server reads the text out of the partial JSON and streams just the prose to the page.
+- Edits that change a proposal need the edit token, sent in an `x-edit-token` header. The client page never receives the notes, score or objections.
 
 ## Project structure
 
@@ -133,14 +148,17 @@ It pulls the latest code, rebuilds and reloads. Your env file and database are k
 src/app/              pages and API routes
   page.tsx            landing
   new/                intake + generating screen
-  p/[id]/             saved proposal workspace
+  p/[id]/             view-only client link
+  p/[id]/edit/[token] the owner's private editor
   sample/             bundled sample proposal
   api/generate        streams a new proposal (NDJSON)
-  api/proposals/[id]  read and autosave edits; /score re-scores
+  api/proposals/[id]  read and autosave edits; /score re-scores;
+                      /fix fixes one point and re-scores; /rewrite rewrites one section
   api/health          deploy check
 src/components/       Workspace, InsightsPanel, NewProposal, Markdown, ScoreRing
 src/lib/              ai, db, rate limiting, validation, sample data
-deploy/setup.sh       one-shot VPS setup
+deploy/setup.sh       one-shot VPS setup (safe to re-run)
+deploy/edit-link.sh   prints a saved proposal's private edit link
 ```
 
 ## License

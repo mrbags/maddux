@@ -2,29 +2,101 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { InsightsPanel, copyText } from "./InsightsPanel";
+import { type FixState, InsightsPanel, copyText } from "./InsightsPanel";
 import { Logo } from "./Logo";
 import { Markdown, toPlainText } from "./Markdown";
-import { type Insights, type Proposal, SECTION_KEYS, SECTION_LABELS, type SectionKey, type Sections } from "@/lib/types";
+import { rememberEditLink, savedEditToken } from "@/lib/edit-links";
+import { readNdjson } from "@/lib/read-ndjson";
+import {
+  type FixEvent,
+  type FixKind,
+  type Insights,
+  LIMITS,
+  type Proposal,
+  REWRITE_STYLES,
+  type RewriteEvent,
+  type RewriteStyle,
+  SECTION_KEYS,
+  SECTION_LABELS,
+  type SectionKey,
+  type Sections,
+} from "@/lib/types";
 
 type SaveState = "idle" | "saving" | "saved" | "error";
 
-export function Workspace({ proposal, readOnly = false, notice }: { proposal: Proposal; readOnly?: boolean; notice?: "fallback" | null }) {
+/**
+ * edit: the owner's private editor (needs the edit token).
+ * client: the view-only link a client gets. No insights, no editing.
+ * sample: the bundled demo proposal, read-only but with insights.
+ */
+export type WorkspaceMode = "edit" | "client" | "sample";
+
+const HINT_KEY = "maddux:edit-hint-dismissed";
+
+export function Workspace({
+  proposal,
+  mode,
+  editToken,
+  notice,
+}: {
+  proposal: Proposal;
+  mode: WorkspaceMode;
+  editToken?: string;
+  notice?: "fallback" | null;
+}) {
+  const editable = mode === "edit" && Boolean(editToken);
   const [sections, setSections] = useState<Sections>(proposal.sections);
   const [title, setTitle] = useState(proposal.title);
   const [insights, setInsights] = useState<Insights | null>(proposal.insights);
+  const [previousScore, setPreviousScore] = useState<number | null>(null);
   const [tab, setTab] = useState<"proposal" | "insights">("proposal");
   const [save, setSave] = useState<SaveState>("idle");
   const [dirty, setDirty] = useState(false);
   const [rescoring, setRescoring] = useState(false);
   const [rescoreError, setRescoreError] = useState<string | null>(null);
+  const [fixing, setFixing] = useState<FixState>(null);
+  const [fixError, setFixError] = useState<string | null>(null);
+  const [rewriting, setRewriting] = useState<SectionKey | null>(null);
+  const [rewriteError, setRewriteError] = useState<{ key: SectionKey; message: string } | null>(null);
+  const [undo, setUndo] = useState<{ key: SectionKey; content: string } | null>(null);
+  const [highlight, setHighlight] = useState<SectionKey[]>([]);
   const [toast, setToast] = useState<string | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [ownerToken, setOwnerToken] = useState<string | null>(null);
+  const [showHint, setShowHint] = useState(false);
+
+  const busy = rescoring || fixing !== null || rewriting !== null;
+  const authHeaders: Record<string, string> = editToken ? { "x-edit-token": editToken } : {};
 
   const pending = useRef<{ title?: string; sections: Partial<Sections> }>({ sections: {} });
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const highlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Remember the edit link in this browser, and offer the editor from the client link if we have it.
+  useEffect(() => {
+    let token: string | null = null;
+    let hint = false;
+    if (mode === "edit" && editToken) {
+      rememberEditLink(proposal.id, editToken);
+      try {
+        hint = localStorage.getItem(HINT_KEY) !== "1";
+      } catch {
+        hint = true;
+      }
+    } else if (mode === "client") {
+      token = savedEditToken(proposal.id);
+    }
+    // Reading localStorage has to wait until after hydration.
+    const t = setTimeout(() => {
+      setOwnerToken(token);
+      setShowHint(hint);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [mode, editToken, proposal.id]);
 
   const flush = useCallback(async () => {
-    if (readOnly) return;
+    if (!editable) return;
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
     const body = pending.current;
@@ -34,7 +106,7 @@ export function Workspace({ proposal, readOnly = false, notice }: { proposal: Pr
     try {
       const res = await fetch(`/api/proposals/${proposal.id}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(editToken ? { "x-edit-token": editToken } : {}) },
         body: JSON.stringify(body),
         keepalive: true,
       });
@@ -48,7 +120,7 @@ export function Workspace({ proposal, readOnly = false, notice }: { proposal: Pr
       };
       setSave("error");
     }
-  }, [proposal.id, readOnly]);
+  }, [proposal.id, editable, editToken]);
 
   const schedule = useCallback(() => {
     setDirty(true);
@@ -70,6 +142,7 @@ export function Workspace({ proposal, readOnly = false, notice }: { proposal: Pr
   function editSection(key: SectionKey, value: string) {
     setSections((s) => ({ ...s, [key]: value }));
     pending.current.sections[key] = value;
+    if (undo?.key === key) setUndo(null);
     schedule();
   }
 
@@ -79,13 +152,28 @@ export function Workspace({ proposal, readOnly = false, notice }: { proposal: Pr
     schedule();
   }
 
-  function flash(msg: string) {
+  function flash(msg: string, ms = 1800) {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
     setToast(msg);
-    setTimeout(() => setToast(null), 1800);
+    toastTimer.current = setTimeout(() => setToast(null), ms);
+  }
+
+  function markChanged(keys: SectionKey[]) {
+    if (highlightTimer.current) clearTimeout(highlightTimer.current);
+    setHighlight(keys);
+    highlightTimer.current = setTimeout(() => setHighlight([]), 6000);
   }
 
   const preparedFor = [proposal.intake.clientName, proposal.intake.companyName].filter(Boolean).join(", ");
   const dateLabel = new Date(proposal.createdAt).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+
+  function links() {
+    const origin = window.location.origin;
+    return {
+      client: mode === "sample" ? `${origin}/sample` : `${origin}/p/${proposal.id}`,
+      edit: editToken ? `${origin}/p/${proposal.id}/edit/${editToken}` : null,
+    };
+  }
 
   async function copyAll() {
     const text = [
@@ -98,7 +186,11 @@ export function Workspace({ proposal, readOnly = false, notice }: { proposal: Pr
   }
 
   async function share() {
-    const url = readOnly ? `${window.location.origin}/sample` : `${window.location.origin}/p/${proposal.id}`;
+    if (editable) {
+      setShareOpen((v) => !v);
+      return;
+    }
+    const url = links().client;
     if (navigator.share && window.matchMedia("(pointer: coarse)").matches) {
       try {
         await navigator.share({ title, url });
@@ -122,13 +214,16 @@ export function Workspace({ proposal, readOnly = false, notice }: { proposal: Pr
   }
 
   async function rescore() {
+    if (busy) return;
     setRescoring(true);
     setRescoreError(null);
+    setFixError(null);
     await flush();
     try {
-      const res = await fetch(`/api/proposals/${proposal.id}/score`, { method: "POST" });
+      const res = await fetch(`/api/proposals/${proposal.id}/score`, { method: "POST", headers: authHeaders });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Scoring didn't work this time.");
+      setPreviousScore(typeof data.previousScore === "number" ? data.previousScore : null);
       setInsights(data.insights);
       setDirty(false);
     } catch (err) {
@@ -138,21 +233,158 @@ export function Workspace({ proposal, readOnly = false, notice }: { proposal: Pr
     }
   }
 
+  async function fix(kind: FixKind, index: number) {
+    if (busy) return;
+    setFixError(null);
+    setRescoreError(null);
+    setUndo(null);
+    setFixing({ kind, index, stage: "fixing" });
+    await flush();
+    try {
+      const res = await fetch(`/api/proposals/${proposal.id}/fix`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ kind, index }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Couldn't fix that one just now.");
+      }
+      let gotInsights = false;
+      await readNdjson<FixEvent>(res, (ev) => {
+        switch (ev.type) {
+          case "fixed": {
+            const keys = Object.keys(ev.sections) as SectionKey[];
+            setSections((s) => ({ ...s, ...ev.sections }));
+            markChanged(keys);
+            setSave("saved");
+            setFixing({ kind, index, stage: "scoring" });
+            flash(ev.summary, 4500);
+            if (window.matchMedia("(min-width: 1024px)").matches && keys[0]) {
+              document.getElementById(`section-${keys[0]}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+            }
+            break;
+          }
+          case "insights":
+            gotInsights = true;
+            if (ev.insights) {
+              setPreviousScore(ev.previousScore);
+              setInsights(ev.insights);
+              setDirty(false);
+            } else {
+              setDirty(true);
+              setFixError("The proposal was updated, but re-scoring didn't work. Tap Re-score to try again.");
+            }
+            break;
+          case "error":
+            throw new Error(ev.message);
+        }
+      });
+      if (!gotInsights) throw new Error("The connection dropped. Refresh to see the latest version.");
+    } catch (err) {
+      setFixError(err instanceof Error ? err.message : "Couldn't fix that one just now.");
+    } finally {
+      setFixing(null);
+    }
+  }
+
+  async function rewrite(key: SectionKey, style: RewriteStyle, instruction = "") {
+    if (busy) return;
+    const before = sections[key];
+    setRewriteError(null);
+    setUndo(null);
+    setRewriting(key);
+    await flush();
+    let text = "";
+    try {
+      const res = await fetch(`/api/proposals/${proposal.id}/rewrite`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ section: key, style, instruction }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Couldn't rewrite that section just now.");
+      }
+      let done = false;
+      await readNdjson<RewriteEvent>(res, (ev) => {
+        switch (ev.type) {
+          case "delta":
+            text += ev.text;
+            setSections((s) => ({ ...s, [key]: text }));
+            break;
+          case "done":
+            done = true;
+            setSections((s) => ({ ...s, [key]: ev.content }));
+            break;
+          case "error":
+            throw new Error(ev.message);
+        }
+      });
+      if (!done) throw new Error("The connection dropped before the rewrite finished.");
+      setUndo({ key, content: before });
+      markChanged([key]);
+      setSave("saved");
+      if (insights) setDirty(true);
+    } catch (err) {
+      setSections((s) => ({ ...s, [key]: before }));
+      setRewriteError({ key, message: err instanceof Error ? err.message : "Couldn't rewrite that section just now." });
+    } finally {
+      setRewriting(null);
+    }
+  }
+
+  function undoRewrite() {
+    if (!undo) return;
+    editSection(undo.key, undo.content);
+    setUndo(null);
+    flash("Rewrite undone");
+  }
+
+  function dismissHint() {
+    setShowHint(false);
+    try {
+      localStorage.setItem(HINT_KEY, "1");
+    } catch {
+      /* storage unavailable */
+    }
+  }
+
+  const showInsights = mode !== "client";
+  const readOnly = !editable;
+
   return (
     <div className="flex min-h-screen flex-col bg-slate-50/60 print:bg-white">
       <header className="no-print sticky top-0 z-20 border-b border-slate-100 bg-white/90 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <Logo />
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            {!readOnly && <SaveBadge state={save} />}
+          <div className="relative flex items-center gap-1.5 sm:gap-2">
+            {editable && <SaveBadge state={save} />}
+            {mode === "client" && ownerToken && (
+              <Link
+                href={`/p/${proposal.id}/edit/${ownerToken}`}
+                className="rounded-full px-3 py-2 text-sm font-medium text-brand-700 hover:bg-brand-50"
+              >
+                Open editor
+              </Link>
+            )}
             <ActionButton onClick={copyAll} label="Copy" icon="M8 8h11v11H8zM5 16H4V5h11v1" />
             <ActionButton onClick={downloadPdf} label="PDF" icon="M12 4v11m0 0-4-4m4 4 4-4M5 20h14" />
-            <ActionButton onClick={share} label="Share" icon="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1" primary />
+            <ActionButton
+              onClick={share}
+              label="Share"
+              icon="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"
+              primary
+              expanded={editable ? shareOpen : undefined}
+            />
+            {editable && shareOpen && (
+              <SharePanel clientUrl={links().client} editUrl={links().edit} onClose={() => setShareOpen(false)} onCopied={(what) => flash(what)} />
+            )}
           </div>
         </div>
       </header>
 
-      {(readOnly || notice) && (
+      {(mode === "sample" || notice) && (
         <div className="no-print border-b border-brand-100 bg-brand-50">
           <div className="mx-auto flex max-w-6xl flex-col gap-2 px-4 py-3 text-sm text-brand-900 sm:flex-row sm:items-center sm:justify-between sm:px-6">
             <p>
@@ -167,26 +399,46 @@ export function Workspace({ proposal, readOnly = false, notice }: { proposal: Pr
         </div>
       )}
 
-      <div className="no-print mx-auto mt-4 w-full max-w-6xl px-4 sm:px-6 lg:hidden">
-        <div className="grid grid-cols-2 rounded-full bg-slate-100 p-1 text-sm font-medium">
-          <button onClick={() => setTab("proposal")} className={`rounded-full py-2 ${tab === "proposal" ? "bg-white shadow-sm" : "text-slate-500"}`}>
-            Proposal
-          </button>
-          <button onClick={() => setTab("insights")} className={`rounded-full py-2 ${tab === "insights" ? "bg-white shadow-sm" : "text-slate-500"}`}>
-            Insights{insights ? ` · ${insights.score}` : ""}
-          </button>
+      {editable && showHint && (
+        <div className="no-print border-b border-amber-100 bg-amber-50">
+          <div className="mx-auto flex max-w-6xl items-start justify-between gap-3 px-4 py-3 text-sm text-amber-900 sm:items-center sm:px-6">
+            <p>
+              <span className="font-semibold">This is your private editing link.</span> Bookmark it to come back. To send the proposal to
+              your client, use Share and copy the view-only client link.
+            </p>
+            <button onClick={dismissHint} className="shrink-0 font-semibold text-amber-800 hover:underline">
+              Got it
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
-      <main className="mx-auto grid w-full max-w-6xl flex-1 gap-6 px-4 py-6 sm:px-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
-        <article className={`${tab === "proposal" ? "block" : "hidden"} print-plain min-w-0 lg:block print:block`}>
+      {showInsights && (
+        <div className="no-print mx-auto mt-4 w-full max-w-6xl px-4 sm:px-6 lg:hidden">
+          <div className="grid grid-cols-2 rounded-full bg-slate-100 p-1 text-sm font-medium">
+            <button onClick={() => setTab("proposal")} className={`rounded-full py-2 ${tab === "proposal" ? "bg-white shadow-sm" : "text-slate-500"}`}>
+              Proposal
+            </button>
+            <button onClick={() => setTab("insights")} className={`rounded-full py-2 ${tab === "insights" ? "bg-white shadow-sm" : "text-slate-500"}`}>
+              Insights{insights ? ` · ${insights.score}` : ""}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <main
+        className={`mx-auto grid w-full flex-1 gap-6 px-4 py-6 sm:px-6 ${
+          showInsights ? "max-w-6xl lg:grid-cols-[minmax(0,1fr)_22rem]" : "max-w-3xl"
+        }`}
+      >
+        <article className={`${!showInsights || tab === "proposal" ? "block" : "hidden"} print-plain min-w-0 lg:block print:block`}>
           <div className="print-plain rounded-2xl border border-slate-100 bg-white p-5 shadow-sm sm:p-10">
             <div className="print-only mb-6 text-xs uppercase tracking-widest text-slate-400">Proposal</div>
             {readOnly ? (
               <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">{title}</h1>
             ) : (
               <>
-                <EditableTitle value={title} onChange={editTitle} />
+                <EditableTitle value={title} onChange={editTitle} disabled={busy} />
                 <h1 className="print-only text-3xl font-bold tracking-tight">{title}</h1>
               </>
             )}
@@ -197,23 +449,64 @@ export function Workspace({ proposal, readOnly = false, notice }: { proposal: Pr
 
             <div className="mt-8 space-y-2">
               {SECTION_KEYS.map((k, i) => (
-                <SectionBlock key={k} index={i} label={SECTION_LABELS[k]} value={sections[k]} readOnly={readOnly} onChange={(v) => editSection(k, v)} />
+                <SectionBlock
+                  key={k}
+                  sectionKey={k}
+                  index={i}
+                  label={SECTION_LABELS[k]}
+                  value={sections[k]}
+                  readOnly={readOnly}
+                  locked={busy}
+                  streaming={rewriting === k}
+                  highlighted={highlight.includes(k)}
+                  error={rewriteError?.key === k ? rewriteError.message : null}
+                  canUndo={undo?.key === k && rewriting === null}
+                  onUndo={undoRewrite}
+                  onChange={(v) => editSection(k, v)}
+                  onRewrite={(style, instruction) => rewrite(k, style, instruction)}
+                />
               ))}
             </div>
           </div>
-          {!readOnly && <p className="no-print mt-3 text-center text-xs text-slate-400">Click any section to edit. Changes save automatically.</p>}
+          {editable && (
+            <p className="no-print mt-3 text-center text-xs text-slate-400">
+              Click any section to edit, or use Rewrite for a quick AI pass. Changes save automatically.
+            </p>
+          )}
+          {mode === "client" && (
+            <p className="no-print mt-4 text-center text-xs text-slate-400">
+              Made with{" "}
+              <Link href="/" className="font-medium text-slate-500 hover:text-brand-700">
+                Maddux
+              </Link>
+            </p>
+          )}
         </article>
 
-        <aside className={`${tab === "insights" ? "block" : "hidden"} no-print lg:block`}>
-          <div className="lg:sticky lg:top-20">
-            <InsightsPanel insights={insights} onRescore={readOnly ? undefined : rescore} rescoring={rescoring} rescoreError={rescoreError} dirty={dirty} readOnly={readOnly} />
-          </div>
-        </aside>
+        {showInsights && (
+          <aside className={`${tab === "insights" ? "block" : "hidden"} no-print lg:block`}>
+            <div className="lg:sticky lg:top-20">
+              <InsightsPanel
+                insights={insights}
+                previousScore={previousScore}
+                onRescore={editable ? rescore : undefined}
+                rescoring={rescoring}
+                rescoreError={rescoreError}
+                dirty={dirty}
+                readOnly={readOnly}
+                onFix={editable ? fix : undefined}
+                fixing={fixing}
+                fixError={fixError}
+                busy={busy}
+              />
+            </div>
+          </aside>
+        )}
       </main>
 
       {toast && (
-        <div className="no-print fixed inset-x-0 bottom-6 z-30 flex justify-center px-4">
-          <div className="rounded-full bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-lg">{toast}</div>
+        <div className="no-print fixed inset-x-0 bottom-6 z-30 flex justify-center px-4" role="status">
+          <div className="max-w-md rounded-2xl bg-slate-900 px-4 py-2 text-center text-sm font-medium text-white shadow-lg">{toast}</div>
         </div>
       )}
     </div>
@@ -227,12 +520,25 @@ function SaveBadge({ state }: { state: SaveState }) {
   return <span className={`hidden text-xs sm:inline ${color}`}>{text}</span>;
 }
 
-function ActionButton({ onClick, label, icon, primary }: { onClick: () => void; label: string; icon: string; primary?: boolean }) {
+function ActionButton({
+  onClick,
+  label,
+  icon,
+  primary,
+  expanded,
+}: {
+  onClick: () => void;
+  label: string;
+  icon: string;
+  primary?: boolean;
+  expanded?: boolean;
+}) {
   return (
     <button
       onClick={onClick}
       aria-label={label}
       title={label}
+      aria-expanded={expanded}
       className={`inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-sm font-medium transition ${
         primary ? "bg-brand-600 text-white hover:bg-brand-700" : "border border-slate-200 bg-white text-slate-700 hover:border-brand-200 hover:text-brand-700"
       }`}
@@ -245,60 +551,243 @@ function ActionButton({ onClick, label, icon, primary }: { onClick: () => void; 
   );
 }
 
-function EditableTitle({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+/**
+ * Close a popover when the user clicks outside it or presses Escape.
+ * Clicks inside the popover's parent (where its trigger button lives) are left to the trigger.
+ */
+function useDismiss(ref: React.RefObject<HTMLElement | null>, onClose: () => void) {
+  const close = useRef(onClose);
+  useEffect(() => {
+    close.current = onClose;
+  });
+  useEffect(() => {
+    const onDown = (e: MouseEvent | TouchEvent) => {
+      const scope = ref.current?.parentElement ?? ref.current;
+      if (scope && !scope.contains(e.target as Node)) close.current();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close.current();
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("touchstart", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("touchstart", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [ref]);
+}
+
+function SharePanel({
+  clientUrl,
+  editUrl,
+  onClose,
+  onCopied,
+}: {
+  clientUrl: string;
+  editUrl: string | null;
+  onClose: () => void;
+  onCopied: (msg: string) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useDismiss(ref, onClose);
+  return (
+    <div
+      ref={ref}
+      role="dialog"
+      aria-label="Share this proposal"
+      className="absolute right-0 top-full z-30 mt-2 w-[min(22rem,calc(100vw-2rem))] space-y-3 rounded-2xl border border-slate-100 bg-white p-4 text-left shadow-xl"
+    >
+      <LinkRow
+        title="Client link"
+        badge="View only"
+        description="Send this to your client. They can read it, copy it and save a PDF, but can't edit it or see your score and objections."
+        url={clientUrl}
+        onCopy={async () => onCopied((await copyText(clientUrl)) ? "Client link copied" : "Couldn't copy link")}
+        primary
+      />
+      {editUrl && (
+        <LinkRow
+          title="Your edit link"
+          badge="Keep private"
+          description="Anyone with this link can edit. Bookmark it to come back to your proposal."
+          url={editUrl}
+          onCopy={async () => onCopied((await copyText(editUrl)) ? "Edit link copied" : "Couldn't copy link")}
+        />
+      )}
+    </div>
+  );
+}
+
+function LinkRow({
+  title,
+  badge,
+  description,
+  url,
+  onCopy,
+  primary,
+}: {
+  title: string;
+  badge: string;
+  description: string;
+  url: string;
+  onCopy: () => void;
+  primary?: boolean;
+}) {
+  return (
+    <div className={primary ? "" : "border-t border-slate-100 pt-3"}>
+      <div className="flex items-center gap-2">
+        <p className="text-sm font-semibold text-slate-900">{title}</p>
+        <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${primary ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
+          {badge}
+        </span>
+      </div>
+      <p className="mt-1 text-xs leading-relaxed text-slate-500">{description}</p>
+      <div className="mt-2 flex items-center gap-2">
+        <input
+          readOnly
+          value={url}
+          onFocus={(e) => e.currentTarget.select()}
+          aria-label={`${title} URL`}
+          className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600 outline-none"
+        />
+        <button
+          onClick={onCopy}
+          className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold ${
+            primary ? "bg-brand-600 text-white hover:bg-brand-700" : "border border-slate-200 text-slate-700 hover:border-brand-200 hover:text-brand-700"
+          }`}
+        >
+          Copy
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function EditableTitle({ value, onChange, disabled }: { value: string; onChange: (v: string) => void; disabled?: boolean }) {
   return (
     <textarea
       value={value}
       onChange={(e) => onChange(e.target.value.replace(/\n/g, " "))}
       rows={1}
+      readOnly={disabled}
       aria-label="Proposal title"
       className="field-sizing-content no-print w-full resize-none rounded-lg bg-transparent text-2xl font-bold tracking-tight outline-none transition hover:bg-slate-50 focus:bg-slate-50 focus:ring-2 focus:ring-brand-100 sm:text-3xl"
     />
   );
 }
 
+const HEADER_BUTTON_IDLE =
+  "text-slate-400 opacity-100 hover:bg-slate-100 hover:text-slate-700 sm:opacity-0 sm:group-hover:opacity-100 sm:focus:opacity-100";
+
 function SectionBlock({
+  sectionKey,
   index,
   label,
   value,
   readOnly,
+  locked,
+  streaming,
+  highlighted,
+  error,
+  canUndo,
+  onUndo,
   onChange,
+  onRewrite,
 }: {
+  sectionKey: SectionKey;
   index: number;
   label: string;
   value: string;
   readOnly: boolean;
+  locked: boolean;
+  streaming: boolean;
+  highlighted: boolean;
+  error: string | null;
+  canUndo: boolean;
+  onUndo: () => void;
   onChange: (v: string) => void;
+  onRewrite: (style: RewriteStyle, instruction?: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const isEditing = editing && !locked;
 
   useEffect(() => {
-    if (editing && ref.current) {
+    if (isEditing && ref.current) {
       ref.current.focus();
       autosize(ref.current);
     }
-  }, [editing]);
+  }, [isEditing]);
+
+  const startEdit = () => {
+    if (!readOnly && !locked) setEditing(true);
+  };
 
   return (
-    <section className="print-section group rounded-xl px-0 py-4 sm:-mx-4 sm:px-4">
-      <div className="flex items-center justify-between">
+    <section
+      id={`section-${sectionKey}`}
+      className={`print-section group scroll-mt-24 rounded-xl px-0 py-4 transition-colors duration-700 sm:-mx-4 sm:px-4 ${
+        highlighted || streaming ? "bg-brand-50/70 ring-1 ring-brand-100 print:bg-transparent print:ring-0" : ""
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-brand-700">
           <span className="text-slate-300 print:hidden">{String(index + 1).padStart(2, "0")}</span>
           {label}
+          {highlighted && !streaming && (
+            <span className="no-print rounded-full bg-brand-600 px-2 py-0.5 text-[10px] font-semibold normal-case tracking-normal text-white">Updated</span>
+          )}
         </h2>
         {!readOnly && (
-          <button
-            onClick={() => setEditing((v) => !v)}
-            className={`no-print rounded-full px-2.5 py-1 text-xs font-medium transition ${
-              editing ? "bg-brand-600 text-white" : "text-slate-400 opacity-100 hover:bg-slate-100 hover:text-slate-700 sm:opacity-0 sm:group-hover:opacity-100"
-            }`}
-          >
-            {editing ? "Done" : "Edit"}
-          </button>
+          <div className="no-print relative flex items-center gap-1">
+            {streaming ? (
+              <span className="px-2.5 py-1 text-xs font-medium text-brand-700">Rewriting…</span>
+            ) : (
+              <>
+                <button
+                  onClick={() => setMenuOpen((v) => !v)}
+                  disabled={locked}
+                  aria-expanded={menuOpen}
+                  aria-haspopup="menu"
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition disabled:opacity-40 ${
+                    menuOpen ? "bg-brand-50 text-brand-700" : HEADER_BUTTON_IDLE
+                  }`}
+                >
+                  <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                    <path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" />
+                  </svg>
+                  Rewrite
+                </button>
+                <button
+                  onClick={() => (isEditing ? setEditing(false) : startEdit())}
+                  disabled={locked}
+                  className={`rounded-full px-2.5 py-1 text-xs font-medium transition disabled:opacity-40 ${
+                    isEditing ? "bg-brand-600 text-white" : HEADER_BUTTON_IDLE
+                  }`}
+                >
+                  {isEditing ? "Done" : "Edit"}
+                </button>
+              </>
+            )}
+            {menuOpen && (
+              <RewriteMenu
+                id={sectionKey}
+                label={label}
+                onClose={() => setMenuOpen(false)}
+                onPick={(style, instruction) => {
+                  setMenuOpen(false);
+                  setEditing(false);
+                  onRewrite(style, instruction);
+                }}
+              />
+            )}
+          </div>
         )}
       </div>
-      {editing ? (
+      {isEditing ? (
         <textarea
           ref={ref}
           value={value}
@@ -311,26 +800,108 @@ function SectionBlock({
         />
       ) : (
         <div
-          className={`mt-2 ${readOnly ? "" : "-m-2 cursor-text rounded-lg p-2 transition hover:bg-slate-50 print:m-0 print:p-0"}`}
-          onClick={() => !readOnly && setEditing(true)}
+          className={`mt-2 ${readOnly || locked ? "" : "-m-2 cursor-text rounded-lg p-2 transition hover:bg-slate-50 print:m-0 print:p-0"}`}
+          onClick={startEdit}
           role={readOnly ? undefined : "button"}
           tabIndex={readOnly ? undefined : 0}
+          aria-busy={streaming || undefined}
           onKeyDown={(e) => {
             if (!readOnly && (e.key === "Enter" || e.key === " ")) {
               e.preventDefault();
-              setEditing(true);
+              startEdit();
             }
           }}
         >
-          <Markdown text={value} />
+          <Markdown text={value} className={streaming ? "caret" : ""} />
         </div>
       )}
-      {editing && (
+      {isEditing && (
         <div className="print-only">
           <Markdown text={value} />
         </div>
       )}
+      {(error || canUndo) && (
+        <div className="no-print mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          {error && (
+            <span className="text-red-600" role="alert">
+              {error}
+            </span>
+          )}
+          {canUndo && (
+            <>
+              <span className="text-slate-500">Rewritten and saved.</span>
+              <button onClick={onUndo} className="font-semibold text-brand-700 hover:underline">
+                Undo
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </section>
+  );
+}
+
+function RewriteMenu({
+  id,
+  label,
+  onClose,
+  onPick,
+}: {
+  id: string;
+  label: string;
+  onClose: () => void;
+  onPick: (style: RewriteStyle, instruction?: string) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [custom, setCustom] = useState("");
+  useDismiss(ref, onClose);
+  return (
+    <div
+      ref={ref}
+      role="menu"
+      aria-label={`Rewrite ${label}`}
+      className="absolute right-0 top-full z-20 mt-1.5 w-64 rounded-2xl border border-slate-100 bg-white p-2 text-left shadow-xl"
+    >
+      <p className="px-2 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">Rewrite this section</p>
+      {(Object.keys(REWRITE_STYLES) as (keyof typeof REWRITE_STYLES)[]).map((s) => (
+        <button
+          key={s}
+          role="menuitem"
+          onClick={() => onPick(s)}
+          className="block w-full rounded-lg px-2 py-2 text-left text-sm text-slate-700 hover:bg-brand-50 hover:text-brand-700"
+        >
+          {REWRITE_STYLES[s]}
+        </button>
+      ))}
+      <form
+        className="mt-1 border-t border-slate-100 px-1 pt-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (custom.trim().length >= 3) onPick("custom", custom.trim());
+        }}
+      >
+        <label htmlFor={`rewrite-${id}`} className="px-1 text-xs font-medium text-slate-500">
+          Or say how
+        </label>
+        <div className="mt-1 flex gap-1.5">
+          <input
+            id={`rewrite-${id}`}
+            value={custom}
+            onChange={(e) => setCustom(e.target.value)}
+            maxLength={LIMITS.instructionMax}
+            placeholder="e.g. mention weekend support"
+            className="min-w-0 flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-100"
+          />
+          <button
+            type="submit"
+            disabled={custom.trim().length < 3}
+            className="shrink-0 rounded-lg bg-brand-600 px-3 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-40"
+          >
+            Go
+          </button>
+        </div>
+      </form>
+    </div>
   );
 }
 

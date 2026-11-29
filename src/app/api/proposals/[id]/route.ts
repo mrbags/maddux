@@ -1,17 +1,22 @@
-import { getProposal, updateProposal } from "@/lib/db";
+import { canEdit, getProposal, updateProposal } from "@/lib/db";
+import { editTokenOf } from "@/lib/ndjson";
 import { parseEdits } from "@/lib/validate";
+import { toClientView } from "@/lib/view";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(_req: Request, ctx: RouteContext<"/api/proposals/[id]">) {
+/** The owner (with the edit token) gets everything; anyone else gets the client view. */
+export async function GET(req: Request, ctx: RouteContext<"/api/proposals/[id]">) {
   const { id } = await ctx.params;
   const proposal = getProposal(id);
   if (!proposal) return Response.json({ error: "Not found." }, { status: 404 });
-  return Response.json(proposal);
+  return Response.json(canEdit(id, editTokenOf(req)) ? proposal : toClientView(proposal));
 }
 
 export async function PATCH(req: Request, ctx: RouteContext<"/api/proposals/[id]">) {
   const { id } = await ctx.params;
+  if (!getProposal(id)) return Response.json({ error: "Not found." }, { status: 404 });
+  if (!canEdit(id, editTokenOf(req))) return Response.json({ error: "This link is view-only." }, { status: 403 });
   let body: unknown;
   try {
     body = await req.json();

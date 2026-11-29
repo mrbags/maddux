@@ -1,5 +1,5 @@
 import "server-only";
-import { countAllSince, countForVisitorSince, recordGeneration, visitorKey } from "./db";
+import { type GenerationKind, countAllSince, countForVisitorSince, recordGeneration, visitorKey } from "./db";
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -20,12 +20,16 @@ export function clientIp(req: Request): string {
 
 export type LimitResult = { ok: true; visitor: string } | { ok: false; status: number; error: string };
 
+/** New proposals have their own hourly limit; edits on a saved proposal (re-score, fix, rewrite) share a bigger one. */
+const EDIT_KINDS: readonly GenerationKind[] = ["score", "fix", "rewrite"];
+
 /**
  * Check the per-visitor hourly limit and the site-wide daily cap,
  * and record the generation if it is allowed.
  */
-export function checkAndRecord(req: Request, kind: "proposal" | "score"): LimitResult {
-  const perHour = num(process.env.MADDUX_RATE_PER_HOUR, 5);
+export function checkAndRecord(req: Request, kind: GenerationKind): LimitResult {
+  const isEdit = EDIT_KINDS.includes(kind);
+  const perHour = isEdit ? num(process.env.MADDUX_EDIT_RATE_PER_HOUR, 20) : num(process.env.MADDUX_RATE_PER_HOUR, 5);
   const dailyCap = num(process.env.MADDUX_DAILY_CAP, 200);
   const visitor = visitorKey(clientIp(req));
   const now = Date.now();
@@ -34,14 +38,16 @@ export function checkAndRecord(req: Request, kind: "proposal" | "score"): LimitR
     return {
       ok: false,
       status: 503,
-      error: "Maddux has hit its daily generation limit. Try the sample proposal, or come back tomorrow.",
+      error: "Maddux has hit its daily AI limit. Try the sample proposal, or come back tomorrow.",
     };
   }
-  if (countForVisitorSince(visitor, now - HOUR) >= perHour) {
+  if (countForVisitorSince(visitor, now - HOUR, isEdit ? EDIT_KINDS : ["proposal"]) >= perHour) {
     return {
       ok: false,
       status: 429,
-      error: `You've used your ${perHour} generations for this hour. Try again a little later.`,
+      error: isEdit
+        ? `You've used your ${perHour} AI edits for this hour. You can still edit by hand, and try again a little later.`
+        : `You've used your ${perHour} generations for this hour. Try again a little later.`,
     };
   }
   recordGeneration(visitor, kind);

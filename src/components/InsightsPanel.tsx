@@ -2,23 +2,40 @@
 
 import { useState } from "react";
 import { ScoreRing } from "./ScoreRing";
-import type { Insights } from "@/lib/types";
+import type { FixKind, Insights } from "@/lib/types";
+
+/** Which insight is being fixed, and whether it's rewriting or re-scoring. */
+export type FixState = { kind: FixKind; index: number; stage: "fixing" | "scoring" } | null;
+
+interface FixProps {
+  onFix?: (kind: FixKind, index: number) => void;
+  fixing?: FixState;
+  busy?: boolean;
+}
 
 export function InsightsPanel({
   insights,
+  previousScore,
   onRescore,
   rescoring,
   rescoreError,
   dirty,
   readOnly,
+  onFix,
+  fixing,
+  fixError,
+  busy,
 }: {
   insights: Insights | null;
+  previousScore?: number | null;
   onRescore?: () => void;
   rescoring?: boolean;
   rescoreError?: string | null;
   dirty?: boolean;
   readOnly?: boolean;
-}) {
+  fixError?: string | null;
+} & FixProps) {
+  const fixProps: FixProps = { onFix: readOnly ? undefined : onFix, fixing, busy };
   if (!insights) {
     return (
       <div className="rounded-2xl border border-slate-100 bg-white p-5 shadow-sm">
@@ -27,7 +44,7 @@ export function InsightsPanel({
         {!readOnly && onRescore && (
           <button
             onClick={onRescore}
-            disabled={rescoring}
+            disabled={rescoring || busy}
             className="mt-4 w-full rounded-full bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-brand-700 disabled:opacity-60"
           >
             {rescoring ? "Scoring…" : "Score this proposal"}
@@ -41,12 +58,12 @@ export function InsightsPanel({
   return (
     <div className="space-y-4">
       <div className="rounded-2xl border border-slate-100 bg-white p-5 shadow-sm">
-        <ScoreRing score={insights.score} />
+        <ScoreRing score={insights.score} previous={previousScore} />
         {!readOnly && onRescore && (
           <div className="mt-4">
             <button
               onClick={onRescore}
-              disabled={rescoring}
+              disabled={rescoring || busy}
               className={`w-full rounded-full px-4 py-2 text-sm font-semibold transition disabled:opacity-60 ${
                 dirty ? "bg-brand-600 text-white hover:bg-brand-700" : "border border-slate-200 text-slate-700 hover:border-brand-200 hover:text-brand-700"
               }`}
@@ -56,18 +73,29 @@ export function InsightsPanel({
             {rescoreError && <p className="mt-2 text-sm text-red-600">{rescoreError}</p>}
           </div>
         )}
+        {fixError && (
+          <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">
+            {fixError}
+          </p>
+        )}
+        {fixProps.onFix && !fixError && (
+          <p className="mt-3 text-xs leading-relaxed text-slate-500">
+            Tap <span className="font-semibold text-brand-700">Fix it</span> on any weakness, recommendation or objection and Maddux
+            rewrites the proposal to handle it, then re-scores.
+          </p>
+        )}
       </div>
 
       <List title="Strengths" items={insights.strengths} tone="good" />
-      <List title="Weaknesses" items={insights.weaknesses} tone="warn" />
-      <List title="Recommendations" items={insights.recommendations} tone="tip" />
+      <List title="Weaknesses" items={insights.weaknesses} tone="warn" kind="weakness" {...fixProps} />
+      <List title="Recommendations" items={insights.recommendations} tone="tip" kind="recommendation" {...fixProps} />
 
       <div className="rounded-2xl border border-slate-100 bg-white p-5 shadow-sm">
         <h3 className="font-semibold">Likely objections</h3>
         <p className="mt-1 text-sm text-slate-500">What this client may push back on, and what to say.</p>
         <div className="mt-4 space-y-3">
           {insights.objections.map((o, i) => (
-            <ObjectionCard key={i} index={i} {...o} />
+            <ObjectionCard key={`${i}-${o.objection}`} index={i} {...o} {...fixProps} />
           ))}
         </div>
       </div>
@@ -81,7 +109,15 @@ const TONES = {
   tip: { dot: "bg-brand-600", icon: "M10 5v10M5 10h10" },
 };
 
-function List({ title, items, tone }: { title: string; items: string[]; tone: keyof typeof TONES }) {
+function List({
+  title,
+  items,
+  tone,
+  kind,
+  onFix,
+  fixing,
+  busy,
+}: { title: string; items: string[]; tone: keyof typeof TONES; kind?: FixKind } & FixProps) {
   if (!items.length) return null;
   const t = TONES[tone];
   return (
@@ -95,7 +131,18 @@ function List({ title, items, tone }: { title: string; items: string[]; tone: ke
                 <path d={t.icon} />
               </svg>
             </span>
-            <span>{it}</span>
+            <span className="min-w-0 flex-1">
+              {it}
+              {kind && onFix && (
+                <span className="mt-1.5 block">
+                  <FixButton
+                    onClick={() => onFix(kind, i)}
+                    state={fixing && fixing.kind === kind && fixing.index === i ? fixing.stage : null}
+                    disabled={busy}
+                  />
+                </span>
+              )}
+            </span>
           </li>
         ))}
       </ul>
@@ -103,8 +150,17 @@ function List({ title, items, tone }: { title: string; items: string[]; tone: ke
   );
 }
 
-function ObjectionCard({ index, objection, explanation, response }: { index: number; objection: string; explanation: string; response: string }) {
+function ObjectionCard({
+  index,
+  objection,
+  explanation,
+  response,
+  onFix,
+  fixing,
+  busy,
+}: { index: number; objection: string; explanation: string; response: string } & FixProps) {
   const [open, setOpen] = useState(index === 0);
+  const fixState = fixing && fixing.kind === "objection" && fixing.index === index ? fixing.stage : null;
   const [copied, setCopied] = useState(false);
   return (
     <div className="rounded-xl border border-slate-100 bg-slate-50/60">
@@ -139,9 +195,49 @@ function ObjectionCard({ index, objection, explanation, response }: { index: num
             </div>
             <p className="mt-1 rounded-lg bg-white p-3 leading-relaxed text-slate-700 ring-1 ring-slate-100">{response}</p>
           </div>
+          {onFix && (
+            <div>
+              <FixButton onClick={() => onFix("objection", index)} state={fixState} disabled={busy} label="Fix it in the proposal" />
+              <p className="mt-1.5 text-xs text-slate-500">Rewrites the proposal so it answers this before they ask.</p>
+            </div>
+          )}
         </div>
       )}
     </div>
+  );
+}
+
+function FixButton({
+  onClick,
+  state,
+  disabled,
+  label = "Fix it",
+}: {
+  onClick: () => void;
+  state: "fixing" | "scoring" | null;
+  disabled?: boolean;
+  label?: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold transition disabled:cursor-not-allowed ${
+        state ? "bg-brand-600 text-white" : "bg-brand-50 text-brand-700 hover:bg-brand-100 disabled:opacity-50"
+      }`}
+    >
+      {state ? (
+        <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 animate-spin" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden>
+          <path d="M12 3a9 9 0 1 0 9 9" strokeLinecap="round" />
+        </svg>
+      ) : (
+        <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+          <path d="m4 20 10-10m2-6 .9 2.1L19 7l-2.1.9L16 10l-.9-2.1L13 7l2.1-.9zM7 4l.5 1.5L9 6l-1.5.5L7 8l-.5-1.5L5 6l1.5-.5z" />
+        </svg>
+      )}
+      {state === "fixing" ? "Rewriting…" : state === "scoring" ? "Re-scoring…" : label}
+    </button>
   );
 }
 

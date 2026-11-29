@@ -1,12 +1,15 @@
 import "server-only";
 import Database from "better-sqlite3";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { customAlphabet } from "nanoid";
 import type { Insights, IntakeInput, Proposal, ProposalSource, Sections } from "./types";
 
-const makeId = customAlphabet("23456789abcdefghijkmnpqrstuvwxyz", 10);
+const ALPHABET = "23456789abcdefghijkmnpqrstuvwxyz";
+const makeId = customAlphabet(ALPHABET, 10);
+/** Secret part of the owner's edit link. 24 characters from a 32-letter alphabet is 120 bits. */
+const makeEditToken = customAlphabet(ALPHABET, 24);
 
 type DB = Database.Database;
 const globalForDb = globalThis as unknown as { __madduxDb?: DB };
@@ -46,7 +49,27 @@ function open(): DB {
     CREATE INDEX IF NOT EXISTS generations_visitor_time ON generations (visitor, created_at);
     CREATE INDEX IF NOT EXISTS generations_time ON generations (created_at);
   `);
+  migrate(db);
   return db;
+}
+
+/**
+ * Bring an older database up to date. Safe to run on every start.
+ * v2: each proposal gets a secret edit token. Proposals saved before this
+ * get one too, so their old /p/<id> link becomes a view-only link.
+ */
+function migrate(db: DB): void {
+  const cols = db.prepare("PRAGMA table_info(proposals)").all() as { name: string }[];
+  if (!cols.some((c) => c.name === "edit_token")) {
+    db.exec("ALTER TABLE proposals ADD COLUMN edit_token TEXT");
+  }
+  const missing = db.prepare("SELECT id FROM proposals WHERE edit_token IS NULL").all() as { id: string }[];
+  if (missing.length) {
+    const set = db.prepare("UPDATE proposals SET edit_token = ? WHERE id = ? AND edit_token IS NULL");
+    db.transaction(() => {
+      for (const { id } of missing) set.run(makeEditToken(), id);
+    })();
+  }
 }
 
 export function db(): DB {
@@ -104,16 +127,32 @@ function toProposal(r: Row): Proposal {
   };
 }
 
-export function createProposal(input: IntakeInput, title: string, sections: Sections, source: ProposalSource): string {
+export function createProposal(
+  input: IntakeInput,
+  title: string,
+  sections: Sections,
+  source: ProposalSource,
+): { id: string; editToken: string } {
   const id = makeId();
+  const editToken = makeEditToken();
   const now = Date.now();
   db()
     .prepare(
-      `INSERT INTO proposals (id, created_at, updated_at, title, client_name, company_name, industry, budget, timeline, notes, sections, source)
-       VALUES (@id, @now, @now, @title, @clientName, @companyName, @industry, @budget, @timeline, @notes, @sections, @source)`,
+      `INSERT INTO proposals (id, created_at, updated_at, title, client_name, company_name, industry, budget, timeline, notes, sections, source, edit_token)
+       VALUES (@id, @now, @now, @title, @clientName, @companyName, @industry, @budget, @timeline, @notes, @sections, @source, @editToken)`,
     )
-    .run({ id, now, title, ...input, sections: JSON.stringify(sections), source });
-  return id;
+    .run({ id, now, title, ...input, sections: JSON.stringify(sections), source, editToken });
+  return { id, editToken };
+}
+
+/** True when the token is this proposal's edit token. */
+export function canEdit(id: string, token: string | null | undefined): boolean {
+  if (!token || !/^[a-z0-9]{6,20}$/.test(id)) return false;
+  const row = db().prepare("SELECT edit_token FROM proposals WHERE id = ?").get(id) as { edit_token: string | null } | undefined;
+  if (!row?.edit_token) return false;
+  const a = Buffer.from(row.edit_token);
+  const b = Buffer.from(token);
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 export function getProposal(id: string): Proposal | null {
@@ -161,8 +200,13 @@ export function visitorKey(ip: string): string {
   return createHash("sha256").update(`${salt}:${ip}`).digest("hex").slice(0, 32);
 }
 
-export function countForVisitorSince(visitor: string, sinceMs: number): number {
-  const r = db().prepare("SELECT COUNT(*) AS n FROM generations WHERE visitor = ? AND created_at > ?").get(visitor, sinceMs) as { n: number };
+export type GenerationKind = "proposal" | "score" | "fix" | "rewrite";
+
+export function countForVisitorSince(visitor: string, sinceMs: number, kinds: readonly GenerationKind[]): number {
+  const marks = kinds.map(() => "?").join(", ");
+  const r = db()
+    .prepare(`SELECT COUNT(*) AS n FROM generations WHERE visitor = ? AND created_at > ? AND kind IN (${marks})`)
+    .get(visitor, sinceMs, ...kinds) as { n: number };
   return r.n;
 }
 
@@ -171,6 +215,6 @@ export function countAllSince(sinceMs: number): number {
   return r.n;
 }
 
-export function recordGeneration(visitor: string, kind: "proposal" | "score"): void {
+export function recordGeneration(visitor: string, kind: GenerationKind): void {
   db().prepare("INSERT INTO generations (visitor, kind, created_at) VALUES (?, ?, ?)").run(visitor, kind, Date.now());
 }

@@ -1,6 +1,7 @@
 import { AIUnavailable, generateInsights, generateProposalOnce, isAIConfigured, isMockMode, safeJson, streamProposal } from "@/lib/ai";
 import { createProposal, saveInsights } from "@/lib/db";
 import { checkAndRecord } from "@/lib/ratelimit";
+import { describe, ndjson as ndjsonStream } from "@/lib/ndjson";
 import type { GenerateEvent } from "@/lib/types";
 import { parseInsights, parseIntake, parseSections } from "@/lib/validate";
 
@@ -54,8 +55,8 @@ export async function POST(req: Request) {
       return;
     }
 
-    const id = createProposal(input, result.title, result.sections, isMockMode() ? "mock" : "ai");
-    send({ type: "saved", id });
+    const { id, editToken } = createProposal(input, result.title, result.sections, isMockMode() ? "mock" : "ai");
+    send({ type: "saved", id, editToken });
 
     // Second call: score and objections, judged on the finished text.
     send({ type: "scoring" });
@@ -71,44 +72,6 @@ export async function POST(req: Request) {
   });
 }
 
-function describe(err: unknown): string {
-  if (err instanceof Error) return `${err.name}: ${err.message}`;
-  return String(err);
-}
-
 function ndjson(run: (send: (e: GenerateEvent) => void) => Promise<void>): Response {
-  const encoder = new TextEncoder();
-  const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      let closed = false;
-      const send = (e: GenerateEvent) => {
-        if (closed) return;
-        try {
-          controller.enqueue(encoder.encode(JSON.stringify(e) + "\n"));
-        } catch {
-          closed = true;
-        }
-      };
-      try {
-        await run(send);
-      } catch (err) {
-        console.error("[maddux] stream error:", describe(err));
-        send({ type: "error", message: "Something went wrong." });
-      } finally {
-        closed = true;
-        try {
-          controller.close();
-        } catch {
-          /* already closed */
-        }
-      }
-    },
-  });
-  return new Response(stream, {
-    headers: {
-      "Content-Type": "application/x-ndjson; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      "X-Accel-Buffering": "no",
-    },
-  });
+  return ndjsonStream<GenerateEvent>(run, (message) => ({ type: "error", message }));
 }

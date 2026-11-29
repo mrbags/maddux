@@ -68,15 +68,41 @@ export const LIMITS = {
   fieldMax: 120,
   sectionMax: 20000,
   titleMax: 200,
+  instructionMax: 300,
 };
+
+/** Quick rewrite styles offered on every section. "custom" takes the owner's own instruction. */
+export const REWRITE_STYLES = {
+  shorter: "Shorter",
+  formal: "More formal",
+  persuasive: "More persuasive",
+} as const;
+export type RewriteStyle = keyof typeof REWRITE_STYLES | "custom";
+
+/** Which insight a "Fix it" request points at. */
+export type FixKind = "weakness" | "recommendation" | "objection";
 
 /** Events sent from /api/generate as newline-delimited JSON. */
 export type GenerateEvent =
   | { type: "delta"; text: string }
   | { type: "retry" }
-  | { type: "saved"; id: string }
+  | { type: "saved"; id: string; editToken: string }
   | { type: "scoring" }
   | { type: "insights"; insights: Insights | null }
   | { type: "done"; id: string }
   | { type: "fallback"; reason: string }
+  | { type: "error"; message: string };
+
+/** Events sent from /api/proposals/[id]/fix as newline-delimited JSON. */
+export type FixEvent =
+  | { type: "fixing" }
+  | { type: "fixed"; sections: Partial<Sections>; summary: string }
+  | { type: "scoring" }
+  | { type: "insights"; insights: Insights | null; previousScore: number | null }
+  | { type: "error"; message: string };
+
+/** Events sent from /api/proposals/[id]/rewrite as newline-delimited JSON. */
+export type RewriteEvent =
+  | { type: "delta"; text: string }
+  | { type: "done"; content: string }
   | { type: "error"; message: string };

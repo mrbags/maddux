@@ -10,5 +10,5 @@ export const metadata: Metadata = {
 export default async function SamplePage(props: PageProps<"/sample">) {
   const sp = await props.searchParams;
   const notice = sp.fallback === "1" ? "fallback" : null;
-  return <Workspace proposal={SAMPLE_PROPOSAL} readOnly notice={notice} />;
+  return <Workspace proposal={SAMPLE_PROPOSAL} mode="sample" notice={notice} />;
 }
